@@ -12,6 +12,7 @@ struct ConnectionEditor: View {
   @State private var status = ""
   @State private var failed = false
   @State private var tab = "database"
+  @State private var seedText = ""
   private let kinds = ["PostgreSQL", "MySQL", "SQLite", "MongoDB", "Redis", "Oracle"]
   private static let ports = [
     "PostgreSQL": 5432, "MySQL": 3306, "MongoDB": 27017, "Redis": 6379, "Oracle": 1521,
@@ -28,6 +29,9 @@ struct ConnectionEditor: View {
       "path": .string(""), "group": .string("Local"),
       "ssl": .bool(false), "read_only": .bool(false), "is_demo": .bool(false),
       "query_timeout": .double(10), "redis_separator": .string(":"),
+      "redis_mode": .string("standalone"), "redis_seed_nodes": .array([]),
+      "redis_sentinel_master": .string(""), "redis_sentinel_username": .string(""),
+      "redis_sentinel_password": .string(""), "redis_sentinel_ssl": .bool(false),
       "ssh_enabled": .bool(false), "ssh_host": .string(""), "ssh_port": .int(22),
       "ssh_username": .string(""),
       "ssh_auth_method": .string("password"), "ssh_password": .string(""),
@@ -36,11 +40,21 @@ struct ConnectionEditor: View {
     ]
     var values = defaults.merging(existing?.object ?? [:]) { _, saved in saved }
     // Public metadata never provides secrets; do not accidentally display or echo a secret.
-    for key in ["password", "ssh_password", "ssh_passphrase"] { values[key] = .string("") }
+    for key in ["password", "ssh_password", "ssh_passphrase", "redis_sentinel_password"] {
+      values[key] = .string("")
+    }
     if let kind = values["kind"]?.string, values["port"]?.integer == 0, let port = Self.ports[kind]
     {
       values["port"] = .int(Int64(port))
     }
+    _seedText = State(
+      initialValue: (values["redis_seed_nodes"]?.array ?? []).map { row in
+        let fields = row.array ?? []
+        return fields.count == 2
+          ? (fields[0].displayText.contains(":")
+            ? "[" + fields[0].displayText + "]" : fields[0].displayText) + ":"
+            + fields[1].displayText : ""
+      }.joined(separator: "\n"))
     _draft = State(initialValue: values)
     _choosingType = State(initialValue: existing == nil)
   }
@@ -172,6 +186,35 @@ struct ConnectionEditor: View {
             ).foregroundStyle(.secondary)
           }
           if kind == "Redis" {
+            Picker(t("连接模式", "Connection mode"), selection: binding("redis_mode")) {
+              Text("Standalone").tag("standalone")
+              Text("Cluster").tag("cluster")
+              Text("Sentinel").tag("sentinel")
+            }
+            if text(draft["redis_mode"], "standalone") != "standalone" {
+              Text(
+                t(
+                  "种子节点，每行 host:port（IPv6 使用 [host]:port）",
+                  "Seed nodes, one host:port per line (IPv6: [host]:port)")
+              ).font(.caption)
+              TextEditor(text: $seedText).font(.system(size: 11, design: .monospaced)).frame(
+                height: 70)
+              Text(
+                t(
+                  "多节点 SSH 暂不支持，请确保各节点均可从本机访问。",
+                  "Multi-node SSH is not supported; all advertised nodes must be reachable locally."
+                )
+              ).font(.caption).foregroundStyle(.orange)
+            }
+            if text(draft["redis_mode"]) == "sentinel" {
+              TextField(t("主服务名", "Master service name"), text: binding("redis_sentinel_master"))
+              TextField(
+                t("Sentinel 用户名", "Sentinel username"), text: binding("redis_sentinel_username"))
+              SecureField(
+                t("Sentinel 密码（留空保留）", "Sentinel password (blank keeps saved)"),
+                text: binding("redis_sentinel_password"))
+              Toggle(t("Sentinel TLS", "Sentinel TLS"), isOn: flag("redis_sentinel_ssl"))
+            }
             TextField(t("键分隔符", "Key separator"), text: binding("redis_separator"))
             Text(
               t(
@@ -350,7 +393,23 @@ struct ConnectionEditor: View {
         throw reject("请填写 SSH 主机与用户名。", "Enter the SSH host and username.")
       }
     }
-    if kind == "Redis" { value["database"] = existing?["database"] ?? .string("0") }
+    if kind == "Redis" {
+      value["database"] =
+        text(value["redis_mode"]) == "cluster"
+        ? .string("0") : existing?["database"] ?? .string("0")
+      value["redis_seed_nodes"] = .array(try parseRedisSeeds(seedText))
+      if text(value["redis_mode"]) == "sentinel"
+        && (seedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          || text(value["redis_sentinel_master"]).isEmpty)
+      {
+        throw reject("请填写 Sentinel 节点和主服务名。", "Enter Sentinel nodes and master service name.")
+      }
+      if text(value["redis_mode"], "standalone") != "standalone"
+        && value["ssh_enabled"]?.bool == true
+      {
+        throw reject("多节点 Redis 暂不支持 SSH 隧道。", "Multi-node Redis SSH is not supported.")
+      }
+    }
     return .object(value)
   }
   private func perform(save: Bool) {
@@ -379,5 +438,19 @@ struct ConnectionEditor: View {
       failed = true
       status = error.localizedDescription
     }
+  }
+}
+
+func parseRedisSeeds(_ input: String) throws -> [WireValue] {
+  let rows = input.split(whereSeparator: \.isNewline)
+  guard rows.count <= 64 else { throw RPCError.remote("At most 64 seed nodes") }
+  return try rows.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { row in
+    let value = row.trimmingCharacters(in: .whitespaces)
+    guard let delimiter = value.lastIndex(of: ":"),
+      let port = Int(value[value.index(after: delimiter)...]), (1...65535).contains(port)
+    else { throw RPCError.remote("Use one host:port per line") }
+    let host = String(value[..<delimiter]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    guard !host.isEmpty else { throw RPCError.remote("Seed host is empty") }
+    return .array([.string(host), .int(Int64(port))])
   }
 }

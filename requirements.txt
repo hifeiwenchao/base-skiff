@@ -11,3 +11,4 @@ pytest>=8
 pytest-qt>=4.4
 fakeredis>=2.26
 pyinstaller>=6.16
+sqlglot>=28,<29

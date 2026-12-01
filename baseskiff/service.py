@@ -18,6 +18,7 @@ from threading import RLock
 
 from .adapters import adapter_for, redis_database_index
 from .cancellation import CancellationToken, QueryCancelled  # noqa: F401 - public compatibility exports
+from .catalog_service import CatalogServiceMixin
 from .credentials import LocalCredentials
 from .demo import create_playground
 from .models import (
@@ -30,8 +31,11 @@ from .models import (
     RedisValue,
 )
 from .redis_codec import json_safe
+from .redis_live_service import RedisLiveServiceMixin
+from .sql_session_service import SQLSessionServiceMixin
+from .sql_tools_service import SQLToolsServiceMixin
 
-SECRET_FIELDS = ('password', 'ssh_password', 'ssh_passphrase')
+SECRET_FIELDS = ('password', 'ssh_password', 'ssh_passphrase', 'redis_sentinel_password')
 
 
 def secret_key(connection_id, field):
@@ -122,12 +126,14 @@ def default_data_dir() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "baseskiff"
 
 
-class DatabaseService:
+class DatabaseService(SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServiceMixin, SQLToolsServiceMixin):
     def __init__(self, data_dir=None):
         self.data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.metadata_path = self.data_dir / "metadata.sqlite"
         self._lock = RLock()
+        from .redis_operations import PlanRegistry
+        self._redis_plans = PlanRegistry()
         self._credentials = LocalCredentials(self.data_dir / 'credentials.key')
         with self._metadata() as db:
             db.executescript('''
@@ -246,6 +252,15 @@ class DatabaseService:
             raise ValueError("Query timeout must be a positive number of seconds.")
         connection = replace(connection, query_timeout=timeout)
         validate_ssh(connection)
+        if connection.kind == 'Redis':
+            from .redis_topology import RedisRoutingConfig
+            RedisRoutingConfig(connection.redis_mode, tuple(tuple(node) for node in connection.redis_seed_nodes),
+                               connection.redis_sentinel_master, connection.redis_sentinel_username,
+                               connection.redis_sentinel_password, connection.redis_sentinel_ssl)
+            if connection.redis_mode != 'standalone' and connection.ssh_enabled:
+                raise ValueError('Multi-node Redis SSH requires explicit reachability for all advertised nodes.')
+            if connection.redis_mode == 'cluster':
+                connection = replace(connection, database='0')
         connection = replace(connection, name=connection.name.strip())
         payload = connection_payload(connection)
         with self._metadata() as db:
@@ -300,6 +315,102 @@ class DatabaseService:
 
     def list_redis_databases(self, connection_id) -> RedisDatabaseList:
         return self._redis_adapter(connection_id).list_databases()
+
+    def _redis_operations_scope(self, connection_id, database):
+        connection = self._operation_connection(connection_id, database=database)
+        if connection.kind != 'Redis':
+            raise ValueError('This operation requires a Redis connection.')
+        # Include the configuration, not credentials, so edited endpoints cannot
+        # accidentally consume a preview made against a different server.
+        return {'connection_id': connection_id, 'database': int(connection.database or 0),
+                'configuration': connection_payload(connection)}
+
+    def redis_overview(self, connection_id, *, database=None, slowlog_limit=100):
+        from .redis_operations import overview
+        result = overview(self._redis_adapter(connection_id, database=database), slowlog_limit)
+        result['scope'] = self._redis_operations_scope(connection_id, database)
+        return result
+
+    def redis_module_capabilities(self, connection_id, *, database=None):
+        from .redis_modules import RedisModuleTools
+        adapter = self._redis_adapter(connection_id, database=database)
+        return RedisModuleTools(lambda *_args, **_kwargs: adapter).capabilities(
+            connection_id, database=adapter.connection.database)
+
+    def redis_module_execute(self, connection_id, module, operation, key='', options=None, *, database=None):
+        from .redis_modules import RedisModuleTools
+        output = {}
+        def perform(adapter):
+            if adapter.connection.kind != 'Redis':
+                raise ValueError('This operation requires a Redis connection.')
+            result = RedisModuleTools(lambda *_args, **_kwargs: adapter).execute(
+                connection_id, module, operation, key, options, database=adapter.connection.database)
+            output.update(result)
+            if not result.get('success'):
+                raise RuntimeError(result.get('error') or 'Redis module operation failed.')
+            changed = operation in {'set', 'add', 'create'} and result.get('changed', True)
+            return QueryResult(affected=int(changed))
+        description = f'REDIS MODULE {str(module).upper()} {str(operation).upper()} {history_value(key)}'
+        try:
+            self._perform(connection_id, description, perform, database=database)
+        except RuntimeError:
+            if not output or output.get('success'):
+                raise
+        return output
+
+    def analyze_redis_keys(self, connection_id, *, database=None, prefix='', cursor=0,
+                           limit=500, scan_budget=8, sample_size=5, cancel_token=None):
+        from .redis_operations import analyze
+        result = analyze(self._redis_adapter(connection_id, database=database), prefix=prefix,
+                         cursor=cursor, limit=limit, scan_budget=scan_budget,
+                         sample_size=sample_size, cancel_token=cancel_token)
+        result['scope'] = self._redis_operations_scope(connection_id, database)
+        return result
+
+    def preview_redis_batch(self, connection_id, keys, action, options=None, *, database=None):
+        from .redis_operations import preview
+        return preview(self._redis_adapter(connection_id, database=database), self._redis_plans,
+                       keys, action, options, scope=self._redis_operations_scope(connection_id, database))
+
+    def _redis_batch_operation(self, connection_id, identifier, *, database=None,
+                               cancel_token=None, compensate=False):
+        from .redis_operations import apply
+        from .redis_operations import compensate as undo
+        output = {}
+        def operation(adapter):
+            output.update((undo if compensate else apply)(
+                adapter, self._redis_plans, identifier,
+                scope=self._redis_operations_scope(connection_id, database), cancel_token=cancel_token))
+            connection = self._operation_connection(connection_id, database=database)
+            with self._metadata() as db:
+                for item in output['items']:
+                    if item['status'] == 'unexecuted':
+                        continue
+                    description = f"REDIS BATCH {output['action'].upper()} {history_value(item['key'])}"
+                    if item.get('target') is not None:
+                        description += ' TO ' + history_value(item['target'])
+                    db.execute('INSERT INTO history (id, connection_id, connection_name, query, timestamp, elapsed_ms, affected, success, error, database) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                               (uuid.uuid4().hex, connection_id, connection.name, description, self._now(),
+                                0, int(item['status'] == 'success'), int(item['status'] == 'success'),
+                                item.get('error', ''), connection.database))
+            return QueryResult(affected=output['success_count'])
+        self._perform(connection_id, f'REDIS BATCH {"COMPENSATE" if compensate else "APPLY"} {identifier}',
+                      operation, database=database)
+        return output
+
+    def apply_redis_batch(self, connection_id, plan_id, *, database=None, cancel_token=None):
+        return self._redis_batch_operation(connection_id, plan_id, database=database,
+                                           cancel_token=cancel_token)
+
+    def compensate_redis_batch(self, connection_id, operation_id, *, database=None, cancel_token=None):
+        return self._redis_batch_operation(connection_id, operation_id, database=database,
+                                           cancel_token=cancel_token, compensate=True)
+
+    def export_redis_keys(self, connection_id, keys, destination, *, database=None, cancel_token=None):
+        from .redis_operations import export_keys
+        return export_keys(self._redis_adapter(connection_id, database=database), keys, destination,
+                           scope=self._redis_operations_scope(connection_id, database),
+                           cancel_token=cancel_token)
 
     def set_redis_database(self, connection_id, index):
         index = redis_database_index(index)

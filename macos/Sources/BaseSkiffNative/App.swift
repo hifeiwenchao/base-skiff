@@ -144,15 +144,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     -> NSApplication.TerminateReply
   {
     appDiagnostic("terminate requested")
-    guard !finishing else { return .terminateNow }
+    guard !finishing else { return .terminateLater }
     guard confirmPending() else { return .terminateCancel }
     finishing = true
     Task {
       appDiagnostic("flushing")
-      await store?.flushForTermination()
-      store?.rpc.stop()
-      appDiagnostic("reply terminate")
-      sender.reply(toApplicationShouldTerminate: true)
+      let stopped = await store?.flushForTermination() ?? true
+      if stopped {
+        store?.rpc.stop()
+        appDiagnostic("reply terminate")
+      } else {
+        finishing = false
+        discardConfirmed = false
+        appDiagnostic("termination cancelled: subscription still stopping")
+      }
+      sender.reply(toApplicationShouldTerminate: stopped)
     }
     return .terminateLater
   }

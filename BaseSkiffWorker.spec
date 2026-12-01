@@ -11,7 +11,7 @@ project_root = Path(SPECPATH)
 datas, binaries = [], []
 hiddenimports = ['sqlite3', 'ssl', 'decimal', 'uuid', 'gridfs']
 for package in ('pymysql', 'psycopg', 'pymongo', 'bson', 'redis', 'msgpack',
-                'oracledb', 'paramiko', 'bcrypt', 'nacl', 'cryptography'):
+                'oracledb', 'paramiko', 'bcrypt', 'nacl', 'cryptography', 'sqlglot'):
     package_datas, package_binaries, package_imports = collect_all(
         package, include_py_files=False,
         filter_submodules=lambda name: '.tests' not in name and '.test' not in name,

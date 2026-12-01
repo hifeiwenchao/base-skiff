@@ -89,6 +89,9 @@ func displayedCSVData(
   tab: WorkTab, destination: String, encoding: String, delimiter: String, nullValue: String
 ) throws -> [String: WireValue] {
   try validateCSVDelimiter(delimiter)
+  guard tab.sqlSessionID == nil else {
+    throw csvFailure("Manual transaction results can only export displayed rows; a new connection would not share the transaction snapshot.")
+  }
   var params = tab.base
   params["destination"] = .string(destination)
   params["encoding"] = .string(encoding)
@@ -158,7 +161,7 @@ struct TransferWorkspace: View {
               destination.isEmpty)
             if sqlKinds.contains(tab.kind) {
               Button(store.t("后台导出全部", "Export all in background")) { Task { await exportAll() } }
-                .disabled(destination.isEmpty)
+                .disabled(destination.isEmpty || tab.sqlSessionID != nil)
             }
           }
         }.padding(8)

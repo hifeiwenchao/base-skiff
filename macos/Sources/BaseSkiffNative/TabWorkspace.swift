@@ -13,7 +13,9 @@ struct TabWorkspace: View {
   @State private var explainNext = false
   var body: some View {
     VStack(spacing: 0) {
-      if tab.mode == "redis" {
+      if tab.mode == "redis_modules" { RedisModulesWorkspace(store:store,tab:tab) } else if tab.mode == "sql_tools" { SQLToolsWorkspace(store:store,tab:tab) } else if tab.mode == "catalog" { CatalogWorkspace(store:store,tab:tab) } else if tab.mode == "redis_live" { RedisLiveWorkspace(store:store,tab:tab) } else if tab.mode == "redis_operations" {
+        RedisOperationsWorkspace(store: store, tab: tab)
+      } else if tab.mode == "redis" {
         RedisWorkspace(store: store, tab: tab)
       } else if tab.mode == "console" {
         console
@@ -234,7 +236,10 @@ struct TabWorkspace: View {
   }
   var console: some View {
     VStack(spacing: 0) {
-      if sqlKinds.contains(tab.kind) { documentBar }
+      if sqlKinds.contains(tab.kind) {
+        documentBar
+        transactionBar
+      }
       HStack(spacing: 8) {
         Button(store.t("运行查询", "Run query")) {
           explainNext = false
@@ -291,7 +296,7 @@ struct TabWorkspace: View {
             let explain = explainNext
             explainNext = false
             if tab.consoleLoaded && !tab.busy && !documents.busy {
-              Task { await store.execute(tab, query: query, explain: explain) }
+              Task { await executeConsole(query, explain: explain) }
             }
           }
         ).disabled(!tab.consoleLoaded || documents.busy).frame(minHeight: 120, idealHeight: 250)
@@ -307,6 +312,55 @@ struct TabWorkspace: View {
       if tab.consoleLoaded { store.scheduleSave(tab) }
     }
     .task { if sqlKinds.contains(tab.kind) { await documents.load(store: store, tab: tab) } }
+  }
+  func executeConsole(_ query: String, explain: Bool = false) async {
+    do {
+      let value = try JSONDecoder().decode(WireValue.self, from: Data(tab.parameterDraft.utf8))
+      guard let parameters = value.array else {
+        throw RPCError.remote("Parameters must be a JSON array")
+      }
+      await store.execute(tab, query: query, explain: explain, parameters: parameters)
+    } catch { store.report(error) }
+  }
+  var transactionBar: some View {
+    HStack(spacing: 8) {
+      Text(
+        tab.sqlSessionID == nil
+          ? store.t("自动提交", "Auto-commit")
+          : store.t("事务", "Transaction") + " · " + tab.transactionState
+      ).font(.system(size: 11, weight: .medium)).foregroundStyle(
+        tab.sqlSessionID == nil ? Color.muted : Color.orange)
+      Button(store.t("开始事务", "Begin")) { Task { await store.sqlTransaction(tab, action: "begin") } }
+        .disabled(tab.busy || tab.sqlSessionID != nil && tab.transactionState != "idle")
+      Button(store.t("提交事务", "Commit")) {
+        Task { await store.sqlTransaction(tab, action: "commit") }
+      }.disabled(tab.busy || tab.transactionState != "active")
+      Button(store.t("回滚", "Rollback")) {
+        Task { await store.sqlTransaction(tab, action: "rollback") }
+      }.disabled(tab.busy || !["active", "failed"].contains(tab.transactionState))
+      Menu {
+        TextField("Savepoint", text: $tab.savepointName)
+        Button(store.t("创建保存点", "Savepoint")) {
+          Task { await store.sqlTransaction(tab, action: "savepoint") }
+        }
+        Button(store.t("回滚至保存点", "Rollback to savepoint")) {
+          Task { await store.sqlTransaction(tab, action: "rollback_to") }
+        }
+        Button(store.t("释放保存点", "Release savepoint")) {
+          Task { await store.sqlTransaction(tab, action: "release") }
+        }
+        Button(store.t("关闭事务会话（回滚）", "Close session (rollback)")) {
+          Task { await store.sqlTransaction(tab, action: "close") }
+        }
+      } label: {
+        Image(systemName: "ellipsis.circle")
+      }.disabled(tab.busy || tab.sqlSessionID == nil)
+      Spacer()
+      TextField(
+        store.t("绑定参数 JSON 数组", "Bound parameters as JSON array"), text: $tab.parameterDraft
+      ).textFieldStyle(.roundedBorder).frame(maxWidth: 230).disabled(tab.busy)
+    }.buttonStyle(.borderless).padding(.horizontal, 18).frame(height: 36).background(
+      Color.sidebar.opacity(0.5))
   }
   var documentBar: some View {
     HStack(spacing: 8) {

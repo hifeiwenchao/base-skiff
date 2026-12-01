@@ -1973,6 +1973,12 @@ def _direct_adapter(connection: Connection, *, endpoint=None):
     if connection.kind == "MongoDB":
         return MongoAdapter(connection, endpoint=endpoint)
     if connection.kind == "Redis":
+        if connection.redis_mode != 'standalone':
+            from .redis_topology import RedisRoutingConfig, RoutingRedisAdapter
+            config = RedisRoutingConfig(connection.redis_mode, tuple(tuple(node) for node in connection.redis_seed_nodes),
+                connection.redis_sentinel_master, connection.redis_sentinel_username,
+                connection.redis_sentinel_password, connection.redis_sentinel_ssl)
+            return RoutingRedisAdapter(connection, config)
         return RedisAdapter(connection, endpoint=endpoint)
     if connection.kind in {"SQLite", "PostgreSQL", "MySQL", "Oracle"}:
         return SQLAdapter(connection, endpoint=endpoint)
@@ -1980,6 +1986,8 @@ def _direct_adapter(connection: Connection, *, endpoint=None):
 
 
 def adapter_for(connection: Connection):
+    if connection.kind == 'Redis' and connection.redis_mode != 'standalone' and connection.ssh_enabled:
+        raise ValueError('Multi-node Redis SSH requires reachable mappings for all advertised nodes.')
     if connection.ssh_enabled:
         if connection.kind == "SQLite":
             raise ValueError("SSH tunnels are not supported for SQLite connections.")

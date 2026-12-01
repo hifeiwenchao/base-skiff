@@ -28,6 +28,11 @@ func label(_ zh: String, _ en: String, _ language: String) -> String { language 
 
 @MainActor final class WorkTab: ObservableObject, Identifiable {
   let id = UUID()
+  let redisOperations = RedisOperationsState()
+  let redisLive = RedisLiveState()
+  let catalog=CatalogState()
+  let sqlTools=SQLToolsState()
+  let redisModules=RedisModulesState()
   let structureDraft = StructureDraftState()
   private var draftObserver: AnyCancellable?
   @Published var lastExecutedQuery: String?
@@ -56,6 +61,10 @@ func label(_ zh: String, _ en: String, _ language: String) -> String { language 
   @Published var searchDraft = ""
   @Published var appliedSearch = ""
   @Published var consoleLoaded = false
+  @Published var sqlSessionID: String?
+  @Published var transactionState = "idle"
+  @Published var parameterDraft = "[]"
+  @Published var savepointName = "sp1"
   @Published var draft = ""
   @Published var consoleDocumentID = ""
   @Published var consoleDocumentName = ""
@@ -90,7 +99,10 @@ func label(_ zh: String, _ en: String, _ language: String) -> String { language 
   var kind: String { text(connection["kind"]) }
   var readOnly: Bool { connection["read_only"]?.bool ?? false }
   var pending: Int { updates.count + inserts.count + deleted.count }
-  var hasPending: Bool { pending > 0 || structureDraft.hasPending }
+  var hasPending: Bool {
+    pending > 0 || structureDraft.hasPending
+      || ["active", "failed", "unknown"].contains(transactionState)
+  }
   var primaryKeys: [String] {
     schema.filter { $0["primary_key"]?.bool == true }.map { text($0["name"]) }
   }
@@ -159,7 +171,8 @@ struct TreeTarget {
   private var changingConnections: Set<String> = []
   private let readOperations: Set<String> = [
     "fetch_rows", "read_redis_key", "continue_redis_value", "list_history", "get_schema", "explain",
-    "export_csv",
+    "export_csv", "redis_overview", "analyze_redis_keys", "preview_redis_batch",
+    "export_redis_keys",
   ]
   init(rpc: RPCClient = RPCClient(), defaults: UserDefaults = .standard) {
     self.rpc = rpc
@@ -192,7 +205,7 @@ struct TreeTarget {
     }
     defer { changingConnections.remove(id) }
     let affected = tabs.filter { $0.connectionID == id }
-    guard !affected.contains(where: { $0.hasPending || $0.busy }) else {
+    guard !affected.contains(where: { $0.hasPending || $0.busy || $0.redisLive.active }) else {
       throw RPCError.remote(
         t(
           "此连接仍有待提交修改或运行中的任务，请先处理后再保存连接。",
@@ -208,7 +221,7 @@ struct TreeTarget {
     try await reloadConnections()
   }
   func removeConnection(_ id: String) async throws {
-    guard !tabs.contains(where: { $0.connectionID == id && ($0.hasPending || $0.busy) }) else {
+    guard !tabs.contains(where: { $0.connectionID == id && ($0.hasPending || $0.busy || $0.redisLive.active) }) else {
       throw RPCError.remote(
         t("请先处理该连接的修改与任务。", "Resolve changes and tasks for this connection first."))
     }
@@ -294,7 +307,7 @@ struct TreeTarget {
     guard let target = targets[node.id] else { return }
     switch target.action {
     case "connection", "database": Task { await expand(node, true) }
-    case "table", "redis", "console", "history": Task { await open(target) }
+    case "table", "redis", "console", "history", "redis_operations", "catalog", "redis_live", "sql_tools", "redis_modules": Task { await open(target) }
     case "more": Task { await loadKeys(parentID: text(target.object), append: true) }
     default: break
     }
@@ -496,6 +509,25 @@ struct TreeTarget {
     } catch { report(error) }
   }
   private func textID(_ c: WireValue) -> String { text(c["id"]) }
+  @discardableResult func createSQLDraft(from source: WorkTab, sql: String, name: String) async -> WorkTab? {
+    guard source.alive, sqlKinds.contains(source.kind), !changingConnections.contains(source.connectionID) else { return nil }
+    // Build an independent target before awaiting any RPC. Never overwrite the
+    // selected Console or borrow its live transaction after navigation changes.
+    let target = WorkTab(connection: source.connection, database: source.database,
+                         object: .null, mode: "console", title: name)
+    target.consoleDocumentID = UUID().uuidString
+    target.consoleDocumentName = name
+    target.draft = sql
+    let params = target.scope.merging([
+      "document_id": .string(target.consoleDocumentID), "name": .string(name), "content": .string(sql),
+    ]) { _, new in new }
+    guard await operation(source, method: "save_console_document", params: params) != nil else { return nil }
+    target.consoleLoaded = true
+    tabs.append(target)
+    activeID = target.id
+    persistSession()
+    return target
+  }
   func open(_ target: TreeTarget) async {
     guard !changingConnections.contains(text(target.connection["id"])) else { return }
     if let tab = tabs.first(where: {
@@ -511,7 +543,13 @@ struct TreeTarget {
       ? "Console"
       : target.action == "history"
         ? "History"
-        : target.action == "redis" ? keyDisplayLabel(target.object) : target.object.displayText
+        : target.action == "redis_operations"
+          ? t("Redis 运维", "Redis operations")
+          : target.action == "redis_live" ? "Redis · Pub/Sub / Stream"
+          : target.action == "redis_modules" ? "Redis Modules"
+          : target.action == "catalog" ? t("对象与关系", "Objects and relationships")
+          : target.action == "sql_tools" ? t("SQL 工具", "SQL tools")
+          : target.action == "redis" ? keyDisplayLabel(target.object) : target.object.displayText
     let tab = WorkTab(
       connection: target.connection, database: target.database, object: target.object,
       mode: target.action, title: title)
@@ -521,7 +559,7 @@ struct TreeTarget {
     activeID = tab.id
     if tab.mode == "console" {
       await loadConsole(tab)
-    } else {
+    } else if !["redis_operations","catalog","redis_live","sql_tools","redis_modules"].contains(tab.mode) {
       await load(tab)
     }
   }
@@ -651,16 +689,32 @@ struct TreeTarget {
       }
     }
   }
-  func execute(_ tab: WorkTab, query: String, explain: Bool = false) async {
+  func execute(_ tab: WorkTab, query: String, explain: Bool = false, parameters: [WireValue] = [])
+    async
+  {
     guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     tab.errorPosition = nil
     tab.errorLine = nil
     tab.errorColumn = nil
     await saveConsole(tab)
-    if let result = await operation(
-      tab, method: explain ? "explain" : "execute",
-      params: tab.base.merging(["query": .string(query)]) { _, new in new })
-    {
+    if tab.sqlSessionID != nil && explain {
+      error = t("请在自动提交模式查看计划。", "Use auto-commit mode to inspect plans.")
+      return
+    }
+    var params = tab.base.merging(["query": .string(query)]) { _, new in new }
+    var method = explain ? "explain" : "execute"
+    if let session = tab.sqlSessionID {
+      params = [
+        "session_id": .string(session), "query": .string(query), "parameters": .array(parameters),
+      ]
+      method = "sql_session_execute"
+    } else if !parameters.isEmpty {
+      error = t("绑定参数请先开始手动事务。", "Begin a manual transaction to use bound parameters.")
+      return
+    }
+    let returned = await operation(tab, method: method, params: params)
+    if tab.sqlSessionID != nil { await refreshTransaction(tab) }
+    if let result = returned {
       tab.columns = values(result["columns"]).map { $0.displayText }
       tab.rows = values(result["rows"]).map { fields($0) }
       if !explain { tab.lastExecutedQuery = query }
@@ -675,6 +729,49 @@ struct TreeTarget {
       tab.status =
         "\(number(result["affected"])) " + t("行", "rows") + " · "
         + String(format: "%.1f ms", Double(result["elapsed_ms"]?.displayText ?? "0") ?? 0)
+    }
+  }
+  func refreshTransaction(_ tab: WorkTab) async {
+    guard let session = tab.sqlSessionID else { return }
+    do {
+      let status = try await rpc.call(
+        "sql_session_describe", params: ["session_id": .string(session)])
+      tab.transactionState = text(status["state"], "disconnected")
+    } catch {
+      tab.transactionState = "disconnected"
+      report(error)
+    }
+  }
+  func sqlTransaction(_ tab: WorkTab, action: String) async {
+    guard tab.alive, !tab.busy, sqlKinds.contains(tab.kind) else { return }
+    if tab.sqlSessionID == nil {
+      guard action == "begin" else { return }
+      if let result = await operation(
+        tab, method: "sql_session_open", params: ["connection_id": .string(tab.connectionID)])
+      {
+        tab.sqlSessionID = result["session_id"]?.string
+      }
+    }
+    guard let session = tab.sqlSessionID else { return }
+    let methods = [
+      "begin": "sql_session_begin", "commit": "sql_session_commit",
+      "rollback": "sql_session_rollback", "savepoint": "sql_session_savepoint",
+      "rollback_to": "sql_session_rollback_to", "release": "sql_session_release_savepoint",
+      "close": "sql_session_close",
+    ]
+    guard let method = methods[action] else { return }
+    var params: [String: WireValue] = ["session_id": .string(session)]
+    if ["savepoint", "rollback_to", "release"].contains(action) {
+      params["name"] = .string(tab.savepointName)
+    }
+    if let result = await operation(tab, method: method, params: params) {
+      tab.transactionState = text(result["state"], "idle")
+      if action == "close" {
+        tab.sqlSessionID = nil
+        tab.transactionState = "idle"
+      }
+    } else {
+      await refreshTransaction(tab)
     }
   }
   func saveConsole(_ tab: WorkTab) async {
@@ -721,10 +818,24 @@ struct TreeTarget {
       alert.addButton(withTitle: t("取消", "Cancel"))
       guard alert.runModal() == .alertFirstButtonReturn else { return }
     }
+    if tab.redisLive.active {
+      Task { if await tab.redisLive.stop(store:self) { close(tab) } };return
+    }
+    if tab.sqlSessionID != nil {
+      Task {
+        await sqlTransaction(tab, action: "close")
+        if tab.sqlSessionID == nil { close(tab) }
+      }
+      return
+    }
     tab.alive = false
     tab.generation += 1
     tab.saveTask?.cancel()
     releaseHandles(tab.redis)
+    if let identifier = tab.sqlTools.execution["script_id"]?.string {
+      tab.sqlTools.execution = .null
+      closingSaves.append(Task { _ = try? await rpc.call("sql_release_result", params: ["script_id": .string(identifier)]) })
+    }
     if tab.mode == "console" { closingSaves.append(Task { await saveConsole(tab) }) }
     if tab.busy { Task { await cancel(tab) } }
     tabs.removeAll { $0.id == tab.id }
@@ -763,7 +874,11 @@ struct TreeTarget {
   }
   private func activateRestored(_ tab: WorkTab) async {
     guard tab.alive else { return }
-    if tab.mode == "console" { await loadConsole(tab) } else { await load(tab) }
+    if tab.mode == "console" {
+      await loadConsole(tab)
+    } else if !["redis_operations","catalog","redis_live","sql_tools","redis_modules"].contains(tab.mode) {
+      await load(tab)
+    }
   }
   func persistSession() {
     guard sessionReady, !restoringSession, persistentSession else { return }
@@ -834,7 +949,7 @@ struct TreeTarget {
     }
     if let saved, saved.version == 1, tabs.isEmpty {
       for item in saved.tabs.prefix(100) {
-        guard ["console", "history", "table", "redis"].contains(item.mode),
+        guard ["console", "history", "table", "redis", "redis_operations", "catalog", "redis_live", "sql_tools", "redis_modules"].contains(item.mode),
           let connection = connections.first(where: { $0["id"]?.string == item.connectionID })
         else { continue }
         let tab = WorkTab(
@@ -865,16 +980,29 @@ struct TreeTarget {
     sessionReady = true
     persistSession()
   }
-  func flushForTermination() async {
+  @discardableResult func flushForTermination() async -> Bool {
     persistSession()
     for tab in tabs where tab.mode == "console" {
       tab.saveTask?.cancel()
       await saveConsole(tab)
+      if tab.sqlSessionID != nil { await sqlTransaction(tab, action: "close") }
     }
     for task in closingSaves { await task.value }
     closingSaves = []
-    for tab in tabs { releaseHandles(tab.redis) }
+    var liveStopped = true
+    for tab in tabs {
+      if tab.redisLive.active, !(await tab.redisLive.stop(store:self)) { liveStopped = false }
+      if let identifier = tab.sqlTools.execution["script_id"]?.string {
+        _ = try? await rpc.call("sql_release_result", params: ["script_id": .string(identifier)])
+        tab.sqlTools.execution = .null
+      }
+      releaseHandles(tab.redis)
+    }
     for value in redisPages.values { releaseHandles(value) }
+    if !liveStopped {
+      error = t("订阅仍在停止，请确认停止后再退出。", "A subscription is still stopping. Confirm it has stopped before quitting.")
+    }
+    return liveStopped
   }
   func revert(_ tab: WorkTab) {
     guard !tab.busy, !changingConnections.contains(tab.connectionID) else { return }

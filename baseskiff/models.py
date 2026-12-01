@@ -24,6 +24,12 @@ class Connection:
     is_demo: bool = False
     query_timeout: float = 10.0
     redis_separator: str = ":"
+    redis_mode: str = "standalone"
+    redis_seed_nodes: list = field(default_factory=list)
+    redis_sentinel_master: str = ""
+    redis_sentinel_username: str = ""
+    redis_sentinel_password: str = field(default="", repr=False)
+    redis_sentinel_ssl: bool = False
     ssh_enabled: bool = False
     ssh_host: str = ""
     ssh_port: int = 22

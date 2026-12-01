@@ -19,7 +19,7 @@ hiddenimports = ["sqlite3", "ssl", "decimal", "uuid", "gridfs"]
 
 # These drivers import implementation modules dynamically. In particular,
 # psycopg_binary includes libpq and its supporting native libraries.
-for package in ("pymysql", "psycopg", "pymongo", "bson", "redis", "msgpack", "oracledb", "paramiko", "bcrypt", "nacl"):
+for package in ("pymysql", "psycopg", "pymongo", "bson", "redis", "msgpack", "oracledb", "paramiko", "bcrypt", "nacl", "sqlglot"):
     package_datas, package_binaries, package_imports = collect_all(
         package,
         include_py_files=False,

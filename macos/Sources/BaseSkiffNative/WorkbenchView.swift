@@ -134,6 +134,9 @@ struct WorkbenchView: View {
             }
           }
           if text(target.connection["kind"]) == "Redis" {
+            Button(store.t("模块工具…", "Module tools…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database.isEmpty ? "0" : target.database,action:"redis_modules")) } }
+            Button(store.t("拓扑、Pub/Sub 与 Stream…", "Topology, Pub/Sub and Stream…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database.isEmpty ? "0" : target.database,action:"redis_live")) } }
+            Button(store.t("运维与批量操作…","Operations and batch actions…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database.isEmpty ? "0" : target.database,action:"redis_operations")) } }
             Button(store.t("新建 Key…", "New key…")) {
               redisTarget = target
               newRedisKey = true
@@ -146,6 +149,10 @@ struct WorkbenchView: View {
               }
             }
             Button(store.t("选择其他 DB…", "Choose another DB…")) { chooseRedisDB(target.connection) }
+          }
+          if sqlKinds.contains(text(target.connection["kind"])) {
+            Button(store.t("脚本、语言与迁移工具…","Scripts, language and migrations…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database,action:"sql_tools")) } }
+            Button(store.t("对象、关系与结构对比…","Objects, relationships and schema comparison…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database,action:"catalog")) } }
           }
           if target.action == "table" && sqlKinds.contains(text(target.connection["kind"])) {
             Button(store.t("打开结构", "Open structure")) {

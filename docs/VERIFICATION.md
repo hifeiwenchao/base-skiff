@@ -61,3 +61,17 @@ Before the binary-preview change, cleanup found zero owned MySQL schemas, MongoD
 During the initial local-storage regression run against the previous implementation, two restart checks could still use its system credential backend before the import guard covered every test. Only random identifiers and synthetic test credentials were involved, with none of the user's supplied passwords. No cleanup through the system backend was attempted after that was discovered. All subsequent source, child-process and final-suite checks blocked keyring imports; the new implementation and frozen package remove it entirely.
 
 The macOS artifact is for Apple Silicon. Windows/Linux builds run in `.github/workflows/build.yml`, with separate target-OS build and frozen-program smoke-test jobs; the successful CI run and its commit scope are recorded above. Windows/Linux were not tested interactively on this local Mac. PostgreSQL and Oracle have actual direct and loopback SSH validation as described above; database-server TLS for these two services was not tested. No external bastion was used. Deployment-specific TLS and other database server versions/authentication methods remain outside the current verified scope. MongoDB tunnels target one server without replica discovery or failover.
+
+## 2026-12-01 — Redis / SQL 工具扩展
+
+实现与保守边界详见 [TOOLS_EXPANSION.md](TOOLS_EXPANSION.md)。本轮未打开 GUI、未移动鼠标键盘或切换桌面；Qt 使用 `QT_QPA_PLATFORM=offscreen`。未重启 Docker Desktop。
+
+- 完整 Python 回归：**1,371 passed, 166 skipped，52.12s**。跳过不计入通过；真实服务所需私有配置未用于这轮回归。
+- 完整 Swift 回归：**70 tests，1 skipped，0 failures，4.135s**；设置 `BASESKIFF_PYTHON` 与 `BASESKIFF_SOURCE`，包含临时 SQLite 的真实 worker/RPC、事务、目录、脚本分页及迁移验证。
+- Python Ruff 与 `git diff --check` 通过。
+- 两版 macOS arm64 本地构建成功，使用同一 Conda `base-skiff` Python 环境；SQLGlot 动态方言已收集进包。
+- 原生：`dist/build-20261201130301/BaseSkiff.app`。
+- Qt：`dist/build-20261201130302/BaseSkiff.app`。
+- 未运行应用启动 smoke 或窗口截图，遵从不干扰工作桌面的要求。
+- 真实网络数据库、Cluster/Sentinel 和 Redis 模块环境验收仍受限；本轮没有 Windows/Linux 构建或实机验收。详细失败环境与可选测试配置见扩展说明。
+- 最终原生包静态 `codesign --verify --deep --strict` 通过；无外部 Python/PYTHONPATH 的独立打包 worker 完成 hello、PostgreSQL 方言诊断、MySQL 格式化和计划对比 RPC 验证。未启动图形应用。

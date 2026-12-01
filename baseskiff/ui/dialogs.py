@@ -169,6 +169,8 @@ class ConnectionDialog(QDialog):
                             ("username", self.username_edit), ("password", self.password_edit),
                             ("group", self.group_edit)):
             self.form.addRow(_label(self.tr(key)), widget)
+            if key == "database_type":
+                self._build_redis_routing_fields(language)
         self.form.addRow("", self.ssl_check)
         self.form.addRow(_label("查询超时" if language == 'zh' else "Query timeout"), self.timeout_spin)
         self.form.addRow("", self.read_only_check)
@@ -208,6 +210,87 @@ class ConnectionDialog(QDialog):
         self.browse_button.clicked.connect(self._browse_file)
         self.create_file_button.clicked.connect(self._create_file)
         self._update_fields(self._original.kind)
+
+    def _routing_text(self, zh, en):
+        return zh if self.translator.language == 'zh' else en
+
+    def _build_redis_routing_fields(self, language):
+        self.redis_mode_combo = QComboBox()
+        for zh, en, mode in [('单机', 'Standalone', 'standalone'), ('Cluster 集群', 'Cluster', 'cluster'),
+                             ('Sentinel 哨兵', 'Sentinel', 'sentinel')]:
+            self.redis_mode_combo.addItem(zh if language == 'zh' else en, mode)
+        self.redis_mode_combo.setCurrentIndex(max(0, self.redis_mode_combo.findData(self._original.redis_mode)))
+        self.redis_seeds_edit = QPlainTextEdit()
+        self.redis_seeds_edit.setMaximumHeight(105)
+        self.redis_seeds_edit.setPlaceholderText('redis-a:7000\n[::1]:7001')
+        self.redis_seeds_edit.setPlainText('\n'.join(
+            f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+            for host, port in self._original.redis_seed_nodes))
+        self.redis_sentinel_master_edit = QLineEdit(self._original.redis_sentinel_master)
+        self.redis_sentinel_username_edit = QLineEdit(self._original.redis_sentinel_username)
+        self.redis_sentinel_password_edit = QLineEdit(self._original.redis_sentinel_password)
+        self.redis_sentinel_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.redis_sentinel_password_edit.setClearButtonEnabled(True)
+        if self._original.name:
+            self.redis_sentinel_password_edit.setPlaceholderText(self.tr('ssh_keep_secret'))
+        self.redis_sentinel_ssl_check = QCheckBox(self._routing_text('启用 Sentinel TLS', 'Enable Sentinel TLS'))
+        self.redis_sentinel_ssl_check.setChecked(self._original.redis_sentinel_ssl)
+        self.redis_routing_hint = _label('', 'muted')
+        rows = [
+            ('redis_mode', self._routing_text('连接模式', 'Connection mode'), self.redis_mode_combo),
+            ('redis_seed_nodes', self._routing_text('种子节点（每行 host:port）', 'Seed nodes (host:port per line)'), self.redis_seeds_edit),
+            ('redis_sentinel_master', self._routing_text('Sentinel 主名称', 'Sentinel master name'), self.redis_sentinel_master_edit),
+            ('redis_sentinel_username', self._routing_text('Sentinel 用户名', 'Sentinel username'), self.redis_sentinel_username_edit),
+            ('redis_sentinel_password', self._routing_text('Sentinel 密码', 'Sentinel password'), self.redis_sentinel_password_edit),
+            ('redis_sentinel_ssl', '', self.redis_sentinel_ssl_check),
+        ]
+        for key, title, field in rows:
+            field.setObjectName(f'connection_{key}')
+            self.fields[key] = field
+            self.form.addRow(_label(title), field)
+        self.form.addRow(self.redis_routing_hint)
+        self.redis_mode_combo.currentIndexChanged.connect(self._update_redis_routing_fields)
+
+    def _update_redis_routing_fields(self):
+        redis = self._original.kind == 'Redis'
+        mode = self.redis_mode_combo.currentData()
+        multiple = redis and mode != 'standalone'
+        self.form.setRowVisible(self.redis_mode_combo, redis)
+        self.form.setRowVisible(self.redis_seeds_edit, multiple)
+        for field in (self.redis_sentinel_master_edit, self.redis_sentinel_username_edit,
+                      self.redis_sentinel_password_edit, self.redis_sentinel_ssl_check):
+            self.form.setRowVisible(field, redis and mode == 'sentinel')
+        for field in (self.host_edit, self.port_spin):
+            self.form.setRowVisible(field, self._original.kind != 'SQLite' and not multiple)
+        self.form.setRowVisible(self.redis_routing_hint, multiple)
+        unsupported_ssh = multiple and self.ssh_enabled_check.isChecked()
+        self.redis_routing_hint.setText(self._routing_text(
+            '多节点模式不支持单一 SSH 隧道；请关闭 SSH。所有发现的节点必须可直接访问。',
+            'Multi-node mode does not support a single SSH tunnel. Disable SSH; all discovered nodes must be directly reachable.')
+            if unsupported_ssh else self._routing_text(
+            '每行一个节点，IPv6 使用 [地址]:端口，最多 64 个。数据节点使用下方账号和 TLS；Sentinel 认证独立。Cluster 仅使用 DB0。',
+            'One node per line, IPv6 as [address]:port, up to 64. Data nodes use the credentials and TLS below; Sentinel authentication is separate. Cluster uses DB0 only.'))
+        if hasattr(self, 'save_button'):
+            self.save_button.setEnabled(not unsupported_ssh)
+            self.test_button.setEnabled(not unsupported_ssh)
+
+    def _redis_seed_nodes(self):
+        nodes = []
+        for line in self.redis_seeds_edit.toPlainText().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            match = re.fullmatch(r'\[([^\[\]\s]+)\]:(\d+)|([^:\[\]\s]+):(\d+)', line)
+            if match is None:
+                raise ValueError(self._routing_text('种子节点格式应为 host:port；IPv6 使用 [地址]:端口。', 'Seed nodes must use host:port; bracket IPv6 as [address]:port.'))
+            host, port = (match.group(1), match.group(2)) if match.group(1) else (match.group(3), match.group(4))
+            if not 1 <= int(port) <= 65535:
+                raise ValueError(self._routing_text('种子节点端口必须在 1–65535 之间。', 'Seed node ports must be between 1 and 65535.'))
+            if [host, int(port)] not in nodes:
+                nodes.append([host, int(port)])
+        if not 1 <= len(nodes) <= 64:
+            raise ValueError(self._routing_text('请输入 1–64 个种子节点。', 'Enter between 1 and 64 seed nodes.'))
+        return nodes
 
     def _build_ssh_tab(self) -> None:
         scroll = QScrollArea()
@@ -321,6 +404,7 @@ class ConnectionDialog(QDialog):
         self.ssh_form.setRowVisible(self.ssh_password_edit, method == "password")
         self.ssh_form.setRowVisible(self.ssh_private_key_row, method == "key")
         self.ssh_form.setRowVisible(self.ssh_passphrase_edit, method == "key")
+        self._update_redis_routing_fields()
 
     def _browse_ssh_file(self, field: QLineEdit, title_key: str) -> None:
         path, _ = QFileDialog.getOpenFileName(self, self.tr(title_key), field.text())
@@ -383,12 +467,19 @@ class ConnectionDialog(QDialog):
 
     def current_connection(self) -> Connection:
         kind = self._original.kind
+        redis_mode = self.redis_mode_combo.currentData() if kind == 'Redis' else self._original.redis_mode
         return replace(self._original, name=self.name_edit.text().strip(), kind=kind,
                        host=self.host_edit.text().strip(),
                        port=0 if kind == "SQLite" else self.port_spin.value(),
-                       database=(self._original.database if kind == "Redis"
+                       database=('0' if kind == 'Redis' and redis_mode == 'cluster' else self._original.database if kind == "Redis"
                                  else self.database_edit.text().strip()),
                        redis_separator=self.redis_separator_edit.text(),
+                       redis_mode=redis_mode,
+                       redis_seed_nodes=self._redis_seed_nodes() if kind == 'Redis' and redis_mode != 'standalone' else self._original.redis_seed_nodes,
+                       redis_sentinel_master=self.redis_sentinel_master_edit.text().strip(),
+                       redis_sentinel_username=self.redis_sentinel_username_edit.text().strip(),
+                       redis_sentinel_password=self.redis_sentinel_password_edit.text(),
+                       redis_sentinel_ssl=self.redis_sentinel_ssl_check.isChecked(),
                        username=self.username_edit.text().strip(), password=self.password_edit.text(),
                        path=self.path_edit.text().strip(), group=self.group_edit.text().strip() or "Local",
                        ssl=self.ssl_check.isChecked() if kind != "SQLite" else False,
@@ -416,11 +507,15 @@ class ConnectionDialog(QDialog):
                 if path.is_dir() or not path.parent.is_dir():
                     raise ValueError(self.tr("connection_path_invalid"))
                 connection.path = str(path)
-        elif not connection.host:
+        elif not connection.host and not (connection.kind == 'Redis' and connection.redis_mode != 'standalone'):
             raise ValueError(self.tr("connection_host_required"))
         if connection.kind == "Oracle" and not connection.database:
             raise ValueError(self.tr("connection_service_required"))
         if connection.kind == "Redis":
+            if connection.redis_mode == 'sentinel' and not connection.redis_sentinel_master:
+                raise ValueError(self._routing_text('请输入 Sentinel 主名称。', 'Enter the Sentinel master name.'))
+            if connection.redis_mode != 'standalone' and connection.ssh_enabled:
+                raise ValueError(self._routing_text('多节点 Redis 不支持单一 SSH 隧道。', 'Multi-node Redis does not support a single SSH tunnel.'))
             try:
                 if int(connection.database or "0") < 0:
                     raise ValueError

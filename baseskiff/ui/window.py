@@ -80,6 +80,9 @@ from baseskiff.ui.editor import QueryEditor, QueryHighlighter
 from baseskiff.ui.feedback import FeedbackBar
 from baseskiff.ui.icons import icon
 from baseskiff.ui.query_plan import QueryPlanDialog
+from baseskiff.ui.redis_live import RedisLiveDialog
+from baseskiff.ui.redis_modules import QtRedisModulesDialog
+from baseskiff.ui.redis_operations import RedisOperationsDialog
 from baseskiff.ui.redis_tree import (
     NODE_ID_ROLE,
     NODE_KIND_ROLE,
@@ -91,7 +94,10 @@ from baseskiff.ui.redis_tree import (
 )
 from baseskiff.ui.redis_value import RedisValueWidget
 from baseskiff.ui.session_state import decode_workspace, encode_workspace
+from baseskiff.ui.sql_catalog import SqlCatalogDialog
 from baseskiff.ui.sql_structure import SqlStructureDialog
+from baseskiff.ui.sql_tools import SqlToolsDialog
+from baseskiff.ui.sql_transactions import SqlTransactionDialog
 from baseskiff.ui.task_panel import TaskPanel
 from baseskiff.ui.theme import STYLE
 from baseskiff.ui.workers import Worker
@@ -3668,7 +3674,20 @@ class MainWindow(QMainWindow):
         if not item:
             return
         kind = item.data(0, NODE_KIND_ROLE)
-        if kind in {'redis_folder', 'redis_database', 'redis_search', 'redis_placeholder', 'redis_other_database', 'redis_load_more',
+        if kind == 'redis_database':
+            scope = item.data(0, SCOPE_ROLE)
+            connection = next((c for c in self.connections if scope and c.id == scope[0]), None)
+            if connection:
+                menu = QMenu(self)
+                menu.addAction(self.t('运维与批量操作…', 'Operations and batch actions…'),
+                               lambda: self.open_redis_operations(connection, scope[1]))
+                menu.addAction(self.t('拓扑、消息与 Stream…', 'Topology, messages and Stream…'),
+                               lambda: self.open_redis_live(connection, scope[1]))
+                menu.addAction(self.t('Redis 模块…', 'Redis modules…'),
+                               lambda: self.open_redis_modules(connection, scope[1]))
+                menu.exec(self.tree.viewport().mapToGlobal(point))
+            return
+        if kind in {'redis_folder', 'redis_search', 'redis_placeholder', 'redis_other_database', 'redis_load_more',
                     'sql_tables', 'sql_history', 'sql_console'}:
             return
         cid, table = item.data(0, Qt.ItemDataRole.UserRole)
@@ -3676,6 +3695,20 @@ class MainWindow(QMainWindow):
         if not connection:
             return
         menu = QMenu(self)
+        if connection.kind == 'Redis':
+            menu.addAction(self.t('运维与批量操作…', 'Operations and batch actions…'),
+                           lambda: self.open_redis_operations(connection))
+            menu.addAction(self.t('拓扑、消息与 Stream…', 'Topology, messages and Stream…'),
+                           lambda: self.open_redis_live(connection))
+            menu.addAction(self.t('Redis 模块…', 'Redis modules…'),
+                           lambda: self.open_redis_modules(connection))
+        elif connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
+            menu.addAction(self.t('事务控制台…', 'Transaction Console…'),
+                           lambda: self.open_sql_transaction(connection))
+            menu.addAction(self.t('对象与模式工具…', 'Objects and schema tools…'),
+                           lambda: self.open_sql_catalog(connection))
+            menu.addAction(self.t('SQL 脚本与迁移…', 'SQL scripts and migrations…'),
+                           lambda: self.open_sql_tools(connection))
         menu.addAction(icon('database'), self.t('打开连接', 'Open connection'), lambda: self.activate_connection(connection))
         if kind == 'table' and connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
             menu.addAction(icon('table'), self.t('打开数据表', 'Open table'),
@@ -3686,6 +3719,70 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction(icon('trash'), self.t('移除连接', 'Remove connection'), lambda: self.remove_connection(connection))
         menu.exec(self.tree.viewport().mapToGlobal(point))
+
+    def open_redis_operations(self, connection, database=None):
+        dialog = RedisOperationsDialog(self.service, connection, self.submit, self,
+                                       language=self.language, database=database)
+        # Retain the modeless workspace and its result callbacks while jobs run.
+        if not hasattr(self, '_redis_operations_dialogs'):
+            self._redis_operations_dialogs = []
+        self._redis_operations_dialogs.append(dialog)
+        dialog.show()
+
+    def open_sql_transaction(self, connection):
+        dialog = SqlTransactionDialog(self.service, connection, self.submit, self,
+                                      language=self.language)
+        if not hasattr(self, '_sql_transaction_dialogs'):
+            self._sql_transaction_dialogs = []
+        self._sql_transaction_dialogs.append(dialog)
+        dialog.show()
+
+    def open_redis_live(self, connection, database=None):
+        dialog = RedisLiveDialog(self.service, connection, self.submit, self,
+                                 language=self.language, database=database)
+        if not hasattr(self, '_redis_live_dialogs'):
+            self._redis_live_dialogs = []
+        self._redis_live_dialogs.append(dialog)
+        dialog.show()
+
+    def _track_tool_dialog(self, dialog):
+        if not hasattr(self, '_tool_dialogs'):
+            self._tool_dialogs = []
+        self._tool_dialogs.append(dialog)
+        # Keep script/module writes alive until their result is known. Escape,
+        # close buttons and application shutdown all share the same guard.
+        original_reject = dialog.reject
+        def reject_when_idle():
+            if getattr(dialog, '_busy', False):
+                dialog.status.setText(self.t('请等待当前任务结束后关闭。', 'Wait for the current operation before closing.'))
+                return
+            original_reject()
+        dialog.reject = reject_when_idle
+        class CloseGuard(QWidget):
+            def eventFilter(guard, watched, event):
+                if event.type() == QEvent.Type.Close and getattr(dialog, '_busy', False):
+                    event.ignore()
+                    reject_when_idle()
+                    return True
+                return super().eventFilter(watched, event)
+        dialog._close_guard = CloseGuard(dialog)
+        dialog.installEventFilter(dialog._close_guard)
+        dialog.show()
+        return dialog
+
+    def open_redis_modules(self, connection, database=None):
+        return self._track_tool_dialog(QtRedisModulesDialog(self.service, connection, database,
+                                                            self, self.language, self.submit))
+
+    def open_sql_catalog(self, connection):
+        return self._track_tool_dialog(SqlCatalogDialog(self.service, connection.id, self,
+                                                        self.language, submit=self.submit,
+                                                        load_sql=lambda query: self.show_console(connection, content=query),
+                                                        read_only=connection.read_only))
+
+    def open_sql_tools(self, connection):
+        return self._track_tool_dialog(SqlToolsDialog(self.service, connection, self,
+                                                      self.language, self.submit))
 
     def _add_sql_table_operations(self, menu, connection, table):
         """Keep all table DDL actions under the same context-menu submenu."""
@@ -4416,6 +4513,18 @@ class MainWindow(QMainWindow):
             'BaseSkiff 0.1.0\nA thoughtful workspace for your databases.\n\n• Use + to add a connection; right-click to edit or remove.\n• Select a record and click Edit in the toolbar; select several to delete.\n• Tables without a primary key can be changed in the query editor.\n• Export saves the current page or current query result as CSV.\n• ⌘ / Ctrl + Enter runs queries; + K finds; + N adds a connection.\n• Passwords are encrypted on this computer and remain available after restarting.\n\nSQL: standard SQL, one statement at a time\nMongoDB: JSON commands, e.g. {"find": "users", "filter": {}}\nRedis: commands, e.g. GET mykey\n\nThe local playground is yours to explore, with no external connection.'))
 
     def closeEvent(self, event):
+        for dialog in getattr(self, '_tool_dialogs', []):
+            if getattr(dialog, '_busy', False):
+                event.ignore()
+                return
+        for dialog in getattr(self, '_redis_live_dialogs', []):
+            if not dialog.request_close(on_closed=self.close):
+                event.ignore()
+                return
+        for dialog in getattr(self, '_sql_transaction_dialogs', []):
+            if not dialog.request_close(on_closed=self.close):
+                event.ignore()
+                return
         if any(not self._confirm_pending_grid(state, discard=False) for state in self._workspace_tabs.values()):
             event.ignore()
             return

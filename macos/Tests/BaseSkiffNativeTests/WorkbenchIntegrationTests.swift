@@ -250,3 +250,46 @@ extension WorkbenchIntegrationTests {
     XCTAssertFalse(tab.busy)
   }
 }
+
+extension WorkbenchIntegrationTests {
+  @MainActor func testPersistentManualTransactionTracksScopeAndRollback() async throws {
+    guard let python = ProcessInfo.processInfo.environment["BASESKIFF_PYTHON"] else {
+      throw XCTSkip("Set Python")
+    }
+    let data = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: data) }
+    let rpc = RPCClient(
+      workerExecutable: URL(fileURLWithPath: python),
+      arguments: ["-m", "baseskiff.native.worker", "--data-dir", data.path])
+    try rpc.start()
+    defer { rpc.stop() }
+    let store = WorkbenchStore(rpc: rpc)
+    let connections = try await rpc.call("list_connections")
+    let connection = try XCTUnwrap(connections.array?.first)
+    let tab = WorkTab(
+      connection: connection, database: "", object: .null, mode: "console", title: "Console")
+    tab.consoleLoaded = true
+    let id = try XCTUnwrap(connection["id"])
+    _ = try await rpc.call(
+      "execute",
+      params: [
+        "connection_id": id,
+        "query": .string("CREATE TABLE native_manual (id INTEGER PRIMARY KEY, value TEXT)"),
+      ])
+    await store.sqlTransaction(tab, action: "begin")
+    XCTAssertEqual(tab.transactionState, "active")
+    await store.execute(
+      tab, query: "INSERT INTO native_manual VALUES (?, ?)",
+      parameters: [.int(1), .string("not committed")])
+    let outside = try await rpc.call(
+      "execute", params: ["connection_id": id, "query": .string("SELECT * FROM native_manual")])
+    XCTAssertEqual(outside["rows"]?.array?.count, 0)
+    XCTAssertTrue(tab.hasPending)
+    await store.sqlTransaction(tab, action: "rollback")
+    XCTAssertEqual(tab.transactionState, "idle")
+    XCTAssertFalse(tab.hasPending)
+    await store.sqlTransaction(tab, action: "close")
+    XCTAssertNil(tab.sqlSessionID)
+  }
+}

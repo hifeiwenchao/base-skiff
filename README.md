@@ -276,3 +276,7 @@ SQL 表默认先显示数据、按需统计总数；Console 提供缓存补全�
 ## macOS SwiftUI / AppKit 版本
 
 新增独立的 macOS 原生界面，复用现有数据库服务，Windows / Linux 保留现版。开发和本地打包方式见 [原生 macOS 使用说明](docs/NATIVE_MACOS.md)，功能接入与验证边界见 [迁移验收](docs/NATIVE_PARITY.md)。使用 `python scripts/build_native.py --smoke-test` 构建；现有 `scripts/build.py` 继续构建 PySide6 版本。
+
+## Redis / SQL 工具扩展
+
+新增运维与批量操作、Cluster/Sentinel、Pub/Sub/Stream、模块工具，以及 SQL 手动事务、对象目录、结构对比/迁移、脚本结果缓存与语言工具。入口位于数据源右键菜单。具体能力、限制和本轮验收范围见 [工具扩展说明](docs/TOOLS_EXPANSION.md)。

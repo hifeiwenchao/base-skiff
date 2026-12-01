@@ -68,9 +68,21 @@ def response_frames(response):
             index += 1
 # Explicit allowlist: names are never resolved from untrusted input with getattr.
 SERVICE_METHODS = (
+    'redis_topology', 'redis_subscribe', 'redis_poll', 'redis_stop', 'redis_export_messages',
+    'redis_publish', 'redis_stream',
+    'sql_diagnose', 'sql_format', 'sql_refactor', 'sql_run_script', 'sql_result_page', 'sql_release_result',
+    'sql_actual_analyze', 'sql_export_result', 'sql_compare_plans', 'migration_create_project', 'migration_write', 'migration_list', 'migration_apply',
+    'catalog_objects', 'catalog_definition', 'schema_snapshot', 'compare_schema_snapshots',
+    'schema_relationships', 'object_references',
+    'sql_session_open', 'sql_session_describe', 'sql_session_begin', 'sql_session_execute',
+    'sql_session_commit', 'sql_session_rollback', 'sql_session_savepoint',
+    'sql_session_rollback_to', 'sql_session_release_savepoint', 'sql_session_close',
     'list_connections', 'save_connection', 'delete_connection', 'test_connection',
     'list_tables', 'list_redis_databases', 'set_redis_database', 'search_redis_keys',
     'read_redis_key', 'continue_redis_value', 'mutate_redis_entry', 'set_redis_ttl',
+    'redis_overview', 'analyze_redis_keys', 'preview_redis_batch', 'apply_redis_batch',
+    'compensate_redis_batch', 'export_redis_keys',
+    'redis_module_capabilities', 'redis_module_execute',
     'get_schema', 'list_indexes', 'list_constraints', 'rename_table', 'truncate_table',
     'add_column', 'drop_column', 'drop_table', 'create_index', 'drop_index',
     'fetch_rows', 'execute', 'explain', 'insert_row', 'update_row', 'delete_rows',
@@ -333,6 +345,12 @@ class Worker:
 
     def close(self):
         self._executor.shutdown(wait=True)
+        if hasattr(self.service, '_script_runner'):
+            self.service._script_runner.close_all()
+        if hasattr(self.service, '_redis_sessions'):
+            self.service._redis_sessions.close()
+        if hasattr(self.service, '_sql_sessions'):
+            self.service._sql_sessions.close_all()
         with self._lock:
             self._handles.clear()
 
