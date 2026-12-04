@@ -22,6 +22,20 @@ import SwiftUI
   @Published var scanErrors: WireValue = .null
   @Published var initialized = false
   private var indexes: [WireValueIdentity: Int] = [:]
+  func workerLost() {
+    plan = .null
+    if var history = result.object {
+      history.removeValue(forKey: "operation_id")
+      result = .object(history)
+    }
+    cursor = .int(0)
+    complete = false
+    scanned = 0
+    analysisRows = []
+    indexes = [:]
+    selected = []
+    selectedRow = nil
+  }
   func setAction(_ value: String) {
     action = value
     plan = .null

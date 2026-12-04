@@ -33,6 +33,8 @@ enum RPCError: LocalizedError {
   private var pending: [String: CheckedContinuation<WireValue, Error>] = [:]
   private var timeouts: [String: Task<Void, Never>] = [:]
   private var session = UUID()
+  private var requiresHandshake = false
+  var onWorkerLoss: (@MainActor (Error) -> Void)?
   private let writer = DispatchQueue(label: "baseskiff.rpc.writer")
   nonisolated private static let maximumFrame = 16 * 1024 * 1024
 
@@ -135,6 +137,7 @@ enum RPCError: LocalizedError {
     guard result["version"]?.integer == 1 else {
       throw RPCError.protocolError("Incompatible database worker handshake")
     }
+    requiresHandshake = false
     return result
   }
 
@@ -142,6 +145,9 @@ enum RPCError: LocalizedError {
     _ method: String, params: [String: WireValue] = [:], requestID: String = UUID().uuidString,
     timeout: TimeInterval = 120
   ) async throws -> WireValue {
+    guard !requiresHandshake || method == "hello" else {
+      throw RPCError.unavailable("Reconnect the local database service before making a new request.")
+    }
     if !isRunning { try start() }
     guard pending.count < 32 else { throw RPCError.unavailable("Database worker queue is full") }
     guard pending[requestID] == nil else { throw RPCError.protocolError("Duplicate request ID") }
@@ -155,8 +161,9 @@ enum RPCError: LocalizedError {
     }
     bytes.append(10)
     let frame = bytes
-    return try await withTaskCancellationHandler(
-      operation: {
+    let requestSession = session
+    let response = try await withTaskCancellationHandler(
+      operation: { () async throws -> WireValue in
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
           pending[requestID] = continuation
@@ -170,23 +177,28 @@ enum RPCError: LocalizedError {
                   "Database worker request timed out; verify writes before retrying.")))
           }
           let target = input
-          let currentSession = session
           writer.async { [weak self] in
             do {
               try target?.write(contentsOf: frame)
               rpcDiagnostic("sent \(frame.count) bytes")
             } catch {
-              Task { @MainActor [weak self] in self?.ended(error, session: currentSession) }
+              Task { @MainActor [weak self] in self?.ended(error, session: requestSession) }
             }
           }
         }
       },
       onCancel: {
         Task { @MainActor [weak self] in
-          self?.finish(requestID, result: .failure(CancellationError()))
-          _ = try? await self?.cancel(requestID: requestID)
+          guard let self, self.session == requestSession,
+            self.pending[requestID] != nil else { return }
+          self.finish(requestID, result: .failure(CancellationError()))
+          _ = try? await self.cancel(requestID: requestID)
         }
       })
+    guard requestSession == session else {
+      throw RPCError.unavailable("Database worker stopped; refresh before retrying. A write may have completed.")
+    }
+    return response
   }
 
   func cancel(requestID: String) async throws -> WireValue {
@@ -200,7 +212,7 @@ enum RPCError: LocalizedError {
 
   func stop() {
     let old = session
-    ended(RPCError.unavailable("Database worker stopped"), session: old)
+    ended(RPCError.unavailable("Database worker stopped"), session: old, unexpected: false)
   }
 
   private func receive(_ value: WireValue, session: UUID) {
@@ -211,7 +223,7 @@ enum RPCError: LocalizedError {
       return
     }
     if let update = value["progress"] {
-      progress[id] = update
+      if pending[id] != nil { progress[id] = update }
       return
     }
     if let error = value["error"], error != .null {
@@ -230,8 +242,8 @@ enum RPCError: LocalizedError {
     pending.removeValue(forKey: id)?.resume(with: result)
   }
 
-  private func ended(_ error: Error, session: UUID) {
-    guard session == self.session else { return }
+  private func ended(_ error: Error, session: UUID, unexpected: Bool = true) {
+    guard session == self.session, isRunning else { return }
     self.session = UUID()
     isRunning = false
     try? input?.close()
@@ -239,6 +251,10 @@ enum RPCError: LocalizedError {
     if let process, process.isRunning { process.terminate() }
     process = nil
     output = nil
+    if unexpected {
+      requiresHandshake = true
+      onWorkerLoss?(error)
+    }
     for id in Array(pending.keys) { finish(id, result: .failure(error)) }
   }
 }

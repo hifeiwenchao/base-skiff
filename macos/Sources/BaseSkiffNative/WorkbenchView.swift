@@ -246,7 +246,13 @@ struct WorkbenchView: View {
       Circle().fill(store.connected ? Color.skiff : Color.orange).frame(width: 6, height: 6)
       Text(
         store.connected
-          ? store.t("本地服务已连接", "Local service connected") : store.t("正在连接服务…", "Connecting…"))
+          ? store.t("本地服务已连接", "Local service connected")
+          : store.connecting ? store.t("正在连接服务…", "Connecting…")
+          : store.t("本地服务已断开", "Local service disconnected"))
+      if !store.connected && !store.connecting {
+        Button(store.t("重新连接", "Reconnect")) { Task { await store.start() } }
+          .buttonStyle(.plain)
+      }
       Spacer()
       Button {
         tasks.toggle()

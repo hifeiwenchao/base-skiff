@@ -3,6 +3,7 @@ import base64
 import json
 from collections import deque
 from functools import partial
+from itertools import islice
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -278,6 +279,7 @@ class RedisLiveDialog(QDialog):
             self._polling = False
             if result.get('session_id') != session_id:
                 return
+            evicted = 0
             for message in result.get('messages', []):
                 size = self._message_size(message)
                 if size > self.MAX_MESSAGE_BYTES:
@@ -286,6 +288,7 @@ class RedisLiveDialog(QDialog):
                 while self._messages and (len(self._messages) >= self.MAX_MESSAGES or self._buffer_bytes + size > self.MAX_MESSAGE_BYTES):
                     self._buffer_bytes -= self._message_size(self._messages.popleft())
                     self._display_dropped += 1
+                    evicted += 1
                 self._messages.append(message)
                 self._buffer_bytes += size
             self._server_dropped = result.get('dropped', 0)
@@ -293,7 +296,7 @@ class RedisLiveDialog(QDialog):
             self._subscription_state = result.get('state', '')
             self.subscription_status.setText(f"{result.get('state', '')} · " + self._t('服务端队列丢弃 / 显示淘汰 / 归档淘汰：', 'Receive queue drops / display evictions / archive evictions: ') + f'{self._server_dropped} / {self._display_dropped} / {self._archive_dropped}' + ('\n' + result['error'] if result.get('error') else ''))
             if not self.pause_check.isChecked():
-                self._render_messages()
+                self._render_messages(evicted)
             if result.get('state') in {'stopped', 'failed'}:
                 self._subscribed = False
                 self.poll_timer.stop()
@@ -309,9 +312,17 @@ class RedisLiveDialog(QDialog):
     def _message_size(message):
         return 256 + sum(len(value.encode('utf-8')) if isinstance(value, str) else len(value) if isinstance(value, bytes) else 0 for key, value in message.items() if key in {'data', 'channel', 'pattern'})
 
-    def _render_messages(self):
+    def _render_messages(self, evicted=None):
+        if evicted is None:
+            self.messages_table.setRowCount(0)
+        else:
+            for _ in range(min(evicted, self.messages_table.rowCount())):
+                self.messages_table.removeRow(0)
+        first_new_row = self.messages_table.rowCount()
+        if first_new_row == len(self._messages):
+            return
         self.messages_table.setRowCount(len(self._messages))
-        for row, message in enumerate(self._messages):
+        for row, message in enumerate(islice(self._messages, first_new_row, None), first_new_row):
             for column, field in enumerate(('channel', 'pattern', 'data', 'received_at_ms')):
                 text = self._json(message.get(field))
                 self.messages_table.setItem(row, column, QTableWidgetItem(text[:2000] + ('…' if len(text) > 2000 else '')))

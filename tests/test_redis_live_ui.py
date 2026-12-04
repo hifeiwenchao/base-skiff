@@ -66,6 +66,26 @@ def test_pause_keeps_receiving_and_bounds_display_buffer(qtbot, monkeypatch):
     assert 'receiving continues' in widget.pause_check.text()
 
 
+def test_poll_preserves_existing_items_and_evicts_from_the_front(qtbot, monkeypatch):
+    widget, queue, _ = make(qtbot)
+    subscribe(widget, queue)
+    monkeypatch.setattr(widget, 'MAX_MESSAGES', 2)
+
+    def receive(*values):
+        widget.poll()
+        queue.calls[-1][1]({'session_id': 'subscription', 'state': 'subscribed',
+                           'messages': [{'channel': 'events', 'data': value} for value in values]})
+
+    receive('first', 'second')
+    item = widget.messages_table.item(1, 2)
+    receive()
+    assert widget.messages_table.item(1, 2) is item
+    receive('third')
+    assert widget.messages_table.rowCount() == 2
+    assert widget.messages_table.item(0, 2) is item
+    assert 'third' in widget.messages_table.item(1, 2).text()
+
+
 def test_close_waits_for_subscribe_then_stops_and_ignores_late_poll(qtbot):
     widget, queue, _ = make(qtbot)
     widget.channels_edit.setPlainText('events')

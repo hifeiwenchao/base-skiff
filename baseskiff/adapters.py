@@ -106,6 +106,20 @@ def require_writable(connection: Connection):
         raise PermissionError("This connection is read-only.")
 
 
+def _same_grid_value(left, right):
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, Decimal) and isinstance(right, Decimal) and left.is_nan():
+        return right.is_nan()
+    if isinstance(left, float) and isinstance(right, float) and math.isnan(left):
+        return math.isnan(right)
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same_grid_value(left[key], right[key]) for key in left)
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(_same_grid_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def redis_database_index(value):
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         raise ValueError("Redis database must be a nonnegative integer, for example 0.")
@@ -308,6 +322,13 @@ class SQLAdapter:
                     self._active_db = None
             db.close()
 
+    def _bind_values(self, values):
+        values = tuple(json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value for value in values)
+        if self.kind == "SQLite":
+            values = tuple(str(value) if isinstance(value, Decimal) else
+                           value.isoformat() if isinstance(value, date) else value for value in values)
+        return values
+
     def _query(self, db, query: str, values=(), limit=MAX_ROWS):
         cursor = db.cursor()
         try:
@@ -321,10 +342,7 @@ class SQLAdapter:
                         return cursor.var(str, arraysize=cursor.arraysize, outconverter=Decimal)
 
                 cursor.outputtypehandler = exact_numbers
-            values = tuple(json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value for value in values)
-            if self.kind == "SQLite":
-                values = tuple(str(value) if isinstance(value, Decimal) else
-                               value.isoformat() if isinstance(value, date) else value for value in values)
+            values = self._bind_values(values)
             if self.kind == "Oracle" and any(isinstance(value, datetime) for value in values):
                 cursor.setinputsizes(*[
                     (module.DB_TYPE_TIMESTAMP_TZ if value.utcoffset() is not None else module.DB_TYPE_TIMESTAMP)
@@ -948,12 +966,13 @@ class SQLAdapter:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
 
-    def apply_grid_changes(self, table, *, updates=(), inserts=(), deletes=()):
+    def apply_grid_changes(self, table, *, updates=(), inserts=(), deletes=(), originals=None):
         """Apply staged SQL grid edits atomically in one database transaction."""
         require_writable(self.connection)
         columns = self.get_schema(table)
         names = {column.name for column in columns}
-        primary_key = {column.name for column in columns if column.primary_key}
+        key_columns = [column.name for column in columns if column.primary_key]
+        primary_key = set(key_columns)
         if not primary_key:
             raise ValueError("Grid editing requires a primary key.")
         updates, inserts, deletes = list(updates or ()), list(inserts or ()), list(deletes or ())
@@ -972,8 +991,39 @@ class SQLAdapter:
         for keys in deletes:
             validate_keys(keys)
 
+        def identity(row):
+            return tuple(row[name] for name in key_columns)
+
+        snapshots = {}
+        if originals is not None:
+            for row in originals:
+                if any(row.get(name) is None for name in key_columns):
+                    raise ValueError("Grid conflict checks require original primary key values.")
+                snapshots[identity(row)] = row
+            changed_keys = {identity(keys) for keys, _ in updates} | {identity(keys) for keys in deletes}
+            if snapshots.keys() != changed_keys:
+                raise ValueError("Provide an original row for every staged update and delete.")
+
         affected = 0
         with self.session() as db:
+            if snapshots:
+                # Keep the comparison and subsequent writes under the same lock.
+                if self.kind == "SQLite":
+                    self._query(db, "BEGIN IMMEDIATE")
+                binds = self.binds(len(key_columns))
+                where = " AND ".join(f"{self.quote(name)}={bind}" for name, bind in zip(key_columns, binds))
+                lock = "" if self.kind == "SQLite" else " FOR UPDATE"
+                query = f"SELECT * FROM {self.table_sql(table)} WHERE {where}{lock}"
+                for key, original in snapshots.items():
+                    rows = self._query(db, query, key).rows
+                    if not rows:
+                        raise ValueError("A staged row changed or was deleted. Refresh before committing.")
+                    if rows[0].keys() != original.keys():
+                        raise ValueError("The table columns changed or the original row is incomplete. Refresh before committing.")
+                    changed = [name for name in original if not _same_grid_value(rows[0][name], original[name])]
+                    if changed:
+                        fields = ", ".join(repr(name) for name in changed)
+                        raise ValueError(f"A staged row changed or was deleted. Changed columns: {fields}.")
             for keys, values in updates:
                 assignments = list(values)
                 binds = self.binds(len(assignments) + len(primary_key))
@@ -1098,8 +1148,7 @@ class MongoAdapter:
 
     def list_tables(self):
         with self.session() as db:
-            return [TableInfo(name, row_count=db[name].estimated_document_count(maxTimeMS=max(1, int(self.connection.query_timeout * 1000))), kind="collection")
-                    for name in sorted(db.list_collection_names())]
+            return [TableInfo(name, kind="collection") for name in sorted(db.list_collection_names())]
 
     def get_schema(self, table):
         with self.session() as db:
@@ -1110,16 +1159,50 @@ class MongoAdapter:
                            name == "_id", name != "_id") for name in names]
 
     def fetch_rows(self, table, page=1, page_size=50, search="", sort_column="", descending=False,
-                   where_clause="", order_by=""):
+                   where_clause="", order_by="", *, count_total=True, after_key=None):
         page, page_size = max(1, int(page)), max(1, min(MAX_ROWS, int(page_size)))
         query = {}
         if search:
             columns = self.get_schema(table)
             query = {"$or": [{column.name: {"$regex": re.escape(search), "$options": "i"}}
                                for column in columns if column.name != "_id"]} if len(columns) > 1 else {"_id": search}
+        timeout = max(1, int(self.connection.query_timeout * 1000))
+        direction = -1 if descending else 1
+        sort_field = sort_column or "_id"
+        order = [(sort_field, direction)]
+        if sort_field != "_id":
+            order.append(("_id", direction))
+        object_id = driver("bson.objectid", "pymongo").ObjectId
+        scope = [self.connection.id, self.connection.database, table, search, direction, page_size]
+        use_keyset = not search and sort_field == "_id"
         with self.session() as db:
-            cursor = db[table].find(query).sort(sort_column or "_id", -1 if descending else 1).skip((page - 1) * page_size).limit(page_size).max_time_ms(max(1, int(self.connection.query_timeout * 1000)))
-            return document_result(cursor, total=db[table].count_documents(query, maxTimeMS=max(1, int(self.connection.query_timeout * 1000))))
+            collection = db[table]
+
+            def read_page(selection, offset):
+                cursor = collection.find(selection).sort(order).skip(offset).limit(page_size + 1)
+                return list(cursor.max_time_ms(timeout))
+
+            offset = (page - 1) * page_size
+            documents = None
+            if (use_keyset and page > 1 and isinstance(after_key, dict) and after_key.get("scope") == scope
+                    and after_key.get("page") == page and isinstance(after_key.get("id"), object_id)):
+                comparison = "$lt" if descending else "$gt"
+                documents = read_page({"_id": {comparison: after_key["id"]}}, 0)
+                # MongoDB range filters match the bound's BSON type. At the
+                # end of the ObjectId band, use the full BSON sort order.
+                if len(documents) <= page_size:
+                    documents = None
+            if documents is None:
+                documents = read_page(query, offset)
+            has_more = len(documents) > page_size
+            total = collection.count_documents(query, maxTimeMS=timeout) if count_total else offset + min(page_size, len(documents))
+        result = document_result(documents[:page_size], total=total)
+        result.total_known = bool(count_total) or (page == 1 and not has_more)
+        result.has_more = has_more
+        if (use_keyset and has_more and isinstance(documents[page_size - 1].get("_id"), object_id)
+                and isinstance(documents[page_size].get("_id"), object_id)):
+            result.next_cursor = {"scope": scope, "page": page + 1, "id": documents[page_size - 1]["_id"]}
+        return result
 
     def execute(self, query):
         try:
@@ -1942,8 +2025,9 @@ class SSHAdapter:
         return self._run("fetch_rows", table, page, page_size, search, sort_column, descending,
                          where_clause, order_by, **kwargs)
 
-    def apply_grid_changes(self, table, *, updates=(), inserts=(), deletes=()):
-        return self._run("apply_grid_changes", table, updates=updates, inserts=inserts, deletes=deletes)
+    def apply_grid_changes(self, table, *, updates=(), inserts=(), deletes=(), originals=None):
+        return self._run("apply_grid_changes", table, updates=updates, inserts=inserts, deletes=deletes,
+                         originals=originals)
 
     def execute(self, query, cancel_token=None):
         if cancel_token is None:

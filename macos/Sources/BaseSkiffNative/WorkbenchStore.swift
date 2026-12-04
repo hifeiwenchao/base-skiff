@@ -150,6 +150,7 @@ struct TreeTarget {
   }
   @Published var error = ""
   @Published var connected = false
+  @Published private(set) var connecting = false
   @Published var language = UserDefaults.standard.string(forKey: "native.language") ?? "zh"
   @Published var sidebarSearch = ""
   var targets: [String: TreeTarget] = [:]
@@ -177,6 +178,7 @@ struct TreeTarget {
   init(rpc: RPCClient = RPCClient(), defaults: UserDefaults = .standard) {
     self.rpc = rpc
     self.defaults = defaults
+    rpc.onWorkerLoss = { [weak self] failure in self?.workerLost(failure) }
   }
   private var persistentSession: Bool {
     getenv("BASESKIFF_DATA_DIR") == nil
@@ -184,14 +186,52 @@ struct TreeTarget {
   var current: WorkTab? { tabs.first { $0.id == activeID } }
   func t(_ zh: String, _ en: String) -> String { label(zh, en, language) }
   func start() async {
+    guard !connected, !connecting else { return }
+    connecting = true
+    defer { connecting = false }
     do {
       try rpc.start()
       _ = try await rpc.hello()
-      connected = true
       try await reloadConnections()
+      connected = true
       restoreRedisSearches()
       await restoreSession()
     } catch { report(error) }
+  }
+  private func workerLost(_ failure: Error) {
+    connected = false
+    let message = failure.localizedDescription
+    for tab in tabs {
+      let transactionInterrupted = tab.busy && tab.operationName.hasPrefix("sql_session_")
+      tab.generation += 1
+      tab.requestID = nil
+      tab.busy = false
+      tab.startedAt = nil
+      tab.sqlSessionID = nil
+      if transactionInterrupted || ["active", "failed", "unknown"].contains(tab.transactionState) {
+        tab.transactionState = "lost"
+      }
+      tab.redisLive.workerLost(message)
+      tab.sqlTools.execution = .null
+      tab.sqlTools.rows = []
+      tab.sqlTools.columns = []
+      tab.sqlTools.hasMore = false
+      tab.sqlTools.cachedTotal = nil
+      tab.redis = .null
+      tab.redisOperations.workerLost()
+    }
+    for id in Set(redisPages.keys).union(keyLoads) {
+      keyGenerations[id, default: 0] += 1
+      loaded.remove(id)
+      findNode(id)?.children.removeAll { $0.kind == "more" }
+    }
+    redisPages.removeAll()
+    keyLoads.removeAll()
+    loading.removeAll()
+    treeRevision += 1
+    error = t(
+      "本地服务意外停止。请核实中断的写入是否完成。",
+      "The local service stopped unexpectedly. Verify the outcome of any interrupted writes.")
   }
   func report(_ failure: Error) { error = failure.localizedDescription }
   func toggleLanguage() {
@@ -676,6 +716,8 @@ struct TreeTarget {
         tab.hasMore = result["has_more"]?.bool ?? false
         if let cursor = result["next_cursor"], cursor != .null {
           tab.cursors[tab.page + 1] = cursor
+        } else {
+          tab.cursors.removeValue(forKey: tab.page + 1)
         }
         tab.status = String(
           format: "%.1f ms", Double(result["elapsed_ms"]?.displayText ?? "0") ?? 0)
@@ -1091,6 +1133,8 @@ struct TreeTarget {
       "table": tab.object, "updates": .array(updates),
       "inserts": .array(tab.inserts.map { .userObject($0) }),
       "deletes": .array(tab.deleted.sorted().map(keys)),
+      "originals": .array(
+        Set(tab.updates.keys).union(tab.deleted).sorted().map { .userObject(tab.originalRows[$0]) }),
     ]) { _, new in new }
     if await operation(tab, method: "apply_grid_changes", params: params) != nil {
       tab.updates = [:]

@@ -261,6 +261,32 @@ def test_live_sql_manual_transaction_isolation_savepoint_and_readonly(sql_tools)
     assert count() == 1
 
 
+def test_live_grid_conflict_and_csv_batches_are_atomic(sql_tools, tmp_path):
+    from baseskiff.data_transfer import import_csv
+
+    service, saved, connection, name, _, _quote = sql_tools
+    fields = SQLAdapter(connection).get_schema(name)
+    row_id, row_name = (column.name for column in fields)
+    original = {row_id: 1, row_name: 'Original'}
+    service.insert_row(saved.id, name, original)
+    service.update_row(saved.id, name, {row_id: 1}, {row_name: 'Other client'})
+    with pytest.raises(ValueError, match='changed or was deleted'):
+        service.apply_grid_changes(
+            saved.id, name, updates=[({row_id: 1}, {row_name: 'Local draft'})], originals=[original],
+        )
+    assert service.fetch_rows(saved.id, name).rows == [{row_id: 1, row_name: 'Other client'}]
+
+    source = tmp_path / 'records.csv'
+    source.write_text('id,name\n2,Bob\n3,Alice\n1,Duplicate\n', encoding='utf-8')
+    adapter = SQLAdapter(connection)
+    with pytest.raises(ValueError, match='CSV line 4'):
+        import_csv(adapter, source, table=name, mapping={0: row_id, 1: row_name}, batch_size=2)
+    assert service.fetch_rows(saved.id, name).rows == [{row_id: 1, row_name: 'Other client'}]
+    source.write_text('id,name\n2,Bob\n3,Alice\n4,Cara\n', encoding='utf-8')
+    assert import_csv(adapter, source, table=name, mapping={0: row_id, 1: row_name}, batch_size=2).affected == 3
+    assert len(service.fetch_rows(saved.id, name).rows) == 4
+
+
 def test_live_sql_catalog_view_and_trigger_definition(sql_tools):
     service, saved, connection, name, table, quote = sql_tools
     adapter = SQLAdapter(connection)

@@ -32,6 +32,66 @@ final class RPCClientTests: XCTestCase {
       XCTFail("Expected EOF error")
     } catch { XCTAssertTrue(error.localizedDescription.contains("worker")) }
   }
+
+  @MainActor func testWorkbenchClearsWorkerStateAndReconnectsWithoutReplayingWrites() async throws {
+    let script = #"""
+      while IFS= read -r line; do
+        id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+        case "$line" in
+          *'"method":"hello"'*) result='{"version":1}' ;;
+          *'"method":"list_connections"'*) result='[]' ;;
+          *'"method":"write_that_loses_worker"'*) exit 3 ;;
+          *) result='"read-response"' ;;
+        esac
+        printf '{"version":1,"id":"%s","result":%s}\n' "$id" "$result"
+      done
+      """#
+    let client = RPCClient(
+      workerExecutable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script])
+    defer { client.stop() }
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = WorkbenchStore(rpc: client, defaults: defaults)
+    await store.start()
+    XCTAssertTrue(store.connected)
+    let tab = WorkTab(connection: .null, database: "", object: .null, mode: "console", title: "Test")
+    store.tabs = [tab]
+    tab.draft = "SELECT 1"
+    tab.inserts = [["id": .int(1)]]
+    tab.sqlSessionID = "old-sql"
+    tab.transactionState = "active"
+    tab.redisLive.sessionID = "old-redis"
+    tab.redisLive.channels = "events"
+    tab.sqlTools.execution = .object(["script_id": .string("old-result")])
+    tab.sqlTools.hasMore = true
+    tab.redisOperations.plan = .object(["plan_id": .string("old-plan")])
+
+    let write = await store.operation(tab, method: "write_that_loses_worker", params: [:])
+    XCTAssertNil(write)
+    XCTAssertFalse(store.connected)
+    XCTAssertFalse(tab.busy)
+    XCTAssertNil(tab.sqlSessionID)
+    XCTAssertEqual(tab.transactionState, "lost")
+    XCTAssertNil(tab.redisLive.sessionID)
+    XCTAssertNil(tab.redisLive.lastSessionID)
+    XCTAssertNil(tab.sqlTools.execution["script_id"])
+    XCTAssertFalse(tab.sqlTools.hasMore)
+    XCTAssertNil(tab.redisOperations.plan["plan_id"])
+    XCTAssertEqual(tab.draft, "SELECT 1")
+    XCTAssertEqual(tab.inserts, [["id": .int(1)]])
+    XCTAssertEqual(tab.redisLive.channels, "events")
+    do {
+      _ = try await client.call("read")
+      XCTFail("Background requests must not implicitly reconnect")
+    } catch { XCTAssertFalse(client.isRunning) }
+    await store.start()
+    XCTAssertTrue(store.connected)
+    XCTAssertEqual(store.tabs.map(\.id), [tab.id])
+    XCTAssertEqual(tab.draft, "SELECT 1")
+    let read = try await client.call("read")
+    XCTAssertEqual(read, .string("read-response"))
+  }
 }
 
 extension RPCClientTests {

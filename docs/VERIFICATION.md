@@ -1,5 +1,15 @@
 # BaseSkiff 0.1 verification
 
+## 2026-12-04 — 数据工作台与原生恢复
+
+- SQL 表格提交会在同一事务内锁定并核对浏览时的原始行。SQLite 与本地独立 MySQL 验证了并发冲突、CSV 分批成功及重复键导致的整批回滚。MySQL 对象目录回归同时验证了视图、触发器列表与定义。
+- 独立 Redis 8.10.3 验证了三主节点 Cluster 路由与扫描、迁槽期间的 `ASK` 和迁槽完成后的 `MOVED`，以及 Sentinel 切换后重新发现主节点。MongoDB 8.0.16 的九项真实服务回归通过，并验证了混合 BSON 主键、双向游标与偏移分页边界。
+- Python 回归 1,392 项通过、158 项跳过。Swift/AppKit 回归 73 项通过，覆盖 worker 退出后的会话清理、保留草稿、重连和拖列后的字段定位。原生表格和 Qt Pub/Sub 的回归检查分别确认局部刷新与保留已有消息项。
+- macOS arm64 原生版与 Qt 版均打包成功并通过深度签名校验。冻结原生 worker 在独立环境中完成 RPC 握手，GUI 未启动。
+- Redis 模块构建缺少所需的本地工具链。PostgreSQL、Oracle、Redis 模块、Intel/macOS 14 与 Windows/Linux 实机验收仍待覆盖。macOS 本地构建采用 ad-hoc 签名。
+
+## Historical verification
+
 Verified on 2026-11-12 on macOS arm64, Python 3.14.7 and PySide6 6.12.0. Earlier entries retain their original run dates and scope.
 
 - Global performance audit (2026-11-12): **970 passed in 63.38s**, including all **101 live MySQL / Redis / MongoDB / PostgreSQL / Oracle cases**, with **0** system credential import attempts and no fixture cleanup errors. Log: `build/performance-release-validation.log`. Test-only SQLite handles were then explicitly closed and their **23 focused cases** passed again. Ruff, compileall and dependency checks passed. Independent review found and verified fixes for restored Redis selection actions and exceptional SSH cleanup. Measured improvements include 200×20 selection restoration **19,557→3.07ms**, 1 MiB cell repaint **755.9→3.47ms**, and 20,000-key folder-heavy Redis refresh **2,103→590ms**. Starting another batch in a settled 20,000-key tree takes **17.97ms**, preserving nodes with **0 tree resets**; each batch remains capped at 500 and every loaded key is retained. SQL batch deletion, repeated column names, query conversion, history and SSH teardown were also improved. Details, methodology and large-value layout limits: [performance audit](PERFORMANCE.md).

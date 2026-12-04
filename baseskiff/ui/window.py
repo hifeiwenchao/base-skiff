@@ -623,7 +623,8 @@ class MainWindow(QMainWindow):
         for row in state.pending_inserts:
             rows.append(dict(action=self.t('新增','Insert'),key='',field='',old='',new=display_value(row)))
         for row in state.pending_deletes:
-            rows.append(dict(action=self.t('删除','Delete'),key=display_value(row),field='',old=display_value(row),new=''))
+            keys = {column.name: row.get(column.name) for column in self.columns if column.primary_key}
+            rows.append(dict(action=self.t('删除','Delete'),key=display_value(keys),field='',old=display_value(row),new=''))
         return rows
 
     def show_pending_changes(self):
@@ -2709,6 +2710,8 @@ class MainWindow(QMainWindow):
             state.current_result, state.total_rows, state.error = result, result.total, ''
             if result.next_cursor is not None:
                 state.page_cursors[page + 1] = result.next_cursor
+            else:
+                state.page_cursors.pop(page + 1, None)
             last_page = max(1, math.ceil(result.total / page_size))
             if result.total_known and state.page > last_page:
                 state.page = last_page
@@ -2725,7 +2728,7 @@ class MainWindow(QMainWindow):
                 self.selection_changed()
         kwargs = dict(page=page, page_size=page_size, search=search, sort_column=sort_column,
                       descending=descending, where_clause=where_clause, order_by=order_by)
-        if connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
+        if connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle', 'MongoDB'}:
             kwargs.update(count_total=('exact' if state.count_total and not connection.is_demo else state.count_total), after_key=state.page_cursors.get(page))
         self.submit(partial(self.service.fetch_rows, connection.id, table, **kwargs), loaded,
                     lambda message: self._workspace_error(state, 'rows', request, message))
@@ -2936,6 +2939,7 @@ class MainWindow(QMainWindow):
         column = self.current_result.columns[index]
         self.descending = not self.descending if column == self.sort_column else False
         self.sort_column = column
+        self.page = 1
         if self.current_connection and self.current_connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
             quote_char = '`' if self.current_connection.kind == 'MySQL' else '"'
             quoted = quote_char + column.replace(quote_char, quote_char * 2) + quote_char
@@ -2987,7 +2991,7 @@ class MainWindow(QMainWindow):
         state = self._active_workspace
         with QSignalBlocker(self.count_total_button):
             self.count_total_button.setChecked(bool(state and state.count_total))
-        self.count_total_button.setVisible(bool(self.current_connection and self.current_connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}))
+        self.count_total_button.setVisible(bool(self.current_connection and self.current_connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle', 'MongoDB'}))
 
     def update_context(self):
         connection = self.current_connection
@@ -3177,7 +3181,10 @@ class MainWindow(QMainWindow):
                 or connection.read_only or not self._pending_grid_count()):
             return
         updates = [(record['keys'], record['values']) for record in state.pending_updates.values()]
-        inserts, deletes = list(state.pending_inserts), list(state.pending_deletes)
+        inserts = list(state.pending_inserts)
+        deletes = [{column.name: row[column.name] for column in self.columns if column.primary_key}
+                   for row in state.pending_deletes]
+        originals = [record['original'] for record in state.pending_updates.values()] + state.pending_deletes
         identity = state.identity
         state.grid_committing = True
         self.update_context()
@@ -3203,7 +3210,8 @@ class MainWindow(QMainWindow):
                     self.update_context()
                     self.show_error(message)
         self.submit(self._connection_operation('apply_grid_changes', connection, self.current_table,
-                                               updates=updates, inserts=inserts, deletes=deletes), done, failed)
+                                               updates=updates, inserts=inserts, deletes=deletes,
+                                               originals=originals), done, failed)
 
     def revert_table_changes(self):
         state = self._workspace_state()
@@ -3587,7 +3595,7 @@ class MainWindow(QMainWindow):
                 state = self._workspace_state()
                 selected_keys = {tuple(item.get(column.name) for column in self.columns if column.primary_key)
                                  for item in (self.current_result.rows[index] for index in selected)}
-                for key_row in keys:
+                for index, key_row in zip(selected, keys):
                     key = tuple(key_row.get(column.name) for column in self.columns if column.primary_key)
                     insert = next((item for item in state.pending_inserts
                                    if tuple(item.get(column.name) for column in self.columns if column.primary_key) == key), None)
@@ -3595,7 +3603,9 @@ class MainWindow(QMainWindow):
                         state.pending_inserts.remove(insert)
                     elif key not in {tuple(item.get(column.name) for column in self.columns if column.primary_key)
                                      for item in state.pending_deletes}:
-                        state.pending_deletes.append(key_row)
+                        record = state.pending_updates.get(key)
+                        original = record['original'] if record else state.current_result.rows[index]
+                        state.pending_deletes.append(dict(original))
                 state.current_result.rows = [
                     row for row in state.current_result.rows
                     if self._grid_key(row) not in selected_keys

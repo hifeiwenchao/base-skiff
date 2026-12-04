@@ -47,6 +47,40 @@ def test_bad_row_and_cancel_roll_back_entire_import(adapter, tmp_path):
         assert db.execute('SELECT COUNT(*) FROM items').fetchone()[0] == 0
 
 
+def test_csv_sends_bounded_batches_and_reports_failed_record(adapter, tmp_path, monkeypatch):
+    target, path = adapter
+    batches = []
+
+    class Cursor(sqlite3.Cursor):
+        def executemany(self, sql, values):
+            values = list(values)
+            batches.append(len(values))
+            return super().executemany(sql, values)
+
+    class ConnectionWithBatchCounting(sqlite3.Connection):
+        def cursor(self):
+            return super().cursor(factory=Cursor)
+
+    monkeypatch.setattr(target, '_open', lambda *_: sqlite3.connect(path, factory=ConnectionWithBatchCounting))
+    source = tmp_path / 'source.csv'
+    source.write_text('id,name\n1,first\n2,second\n3,third\n2,duplicate\n')
+    with pytest.raises(ValueError, match='CSV line 5'):
+        import_csv(target, source, table='items', mapping={0: 'id', 1: 'name'}, batch_size=2)
+    assert batches == [2, 2]
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT COUNT(*) FROM items').fetchone()[0] == 0
+
+
+def test_csv_reports_overflowing_sqlite_integer_on_its_own_line(adapter, tmp_path):
+    target, path = adapter
+    source = tmp_path / 'source.csv'
+    source.write_text('id,name\n1,first\n9223372036854775808,overflow\n')
+    with pytest.raises(ValueError, match='CSV line 3'):
+        import_csv(target, source, table='items', mapping={0: 'id', 1: 'name'})
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT COUNT(*) FROM items').fetchone()[0] == 0
+
+
 def test_import_readonly_and_duplicate_mapping_rejected(adapter, tmp_path):
     target, path = adapter
     source = tmp_path / 'source.csv'

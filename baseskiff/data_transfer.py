@@ -6,6 +6,7 @@ import csv
 import json
 import math
 import re
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -102,6 +103,72 @@ def convert_csv_value(value, column, options):
     return value
 
 
+def _write_csv_batch(adapter, db, sql, batch, token):
+    from .adapters import driver
+
+    lines, rows = zip(*batch)
+    location = f'line {lines[0]}' if len(lines) == 1 else f'lines {lines[0]}–{lines[-1]}'
+    if token is not None:
+        token.raise_if_cancelled()
+    with closing(db.cursor()) as cursor:
+        if adapter.kind == 'Oracle':
+            module = driver('oracledb')
+            types = [
+                {module.DB_TYPE_TIMESTAMP_TZ if value.utcoffset() is not None else module.DB_TYPE_TIMESTAMP
+                 for value in column if isinstance(value, datetime)}
+                for column in zip(*rows)
+            ]
+            if any(len(kinds) > 1 for kinds in types):
+                _write_csv_rows(adapter, db, sql, batch, token)
+                return
+            if any(types):
+                cursor.setinputsizes(*(next(iter(kinds), None) for kinds in types))
+            try:
+                cursor.executemany(sql, rows, batcherrors=True)
+            except Exception as error:
+                if token is not None:
+                    token.raise_if_cancelled()
+                raise ValueError(f'CSV {location}: {error}') from error
+            errors = cursor.getbatcherrors()
+            if errors:
+                first = min(errors, key=lambda error: error.offset)
+                raise ValueError(f'CSV line {lines[first.offset]}: {first.message}')
+            return
+
+        # Make the savepoint nested on SQLite so releasing it cannot commit.
+        if adapter.kind == 'SQLite' and not db.in_transaction:
+            cursor.execute('BEGIN')
+        cursor.execute('SAVEPOINT baseskiff_csv_batch')
+        try:
+            cursor.executemany(sql, rows)
+        except Exception as error:
+            if token is not None:
+                token.raise_if_cancelled()
+            dbapi = driver({'SQLite': 'sqlite3', 'MySQL': 'pymysql', 'PostgreSQL': 'psycopg'}[adapter.kind])
+            binding_overflow = adapter.kind == 'SQLite' and isinstance(error, OverflowError)
+            if binding_overflow or isinstance(error, (dbapi.DataError, dbapi.IntegrityError)):
+                try:
+                    cursor.execute('ROLLBACK TO SAVEPOINT baseskiff_csv_batch')
+                except Exception:
+                    raise ValueError(f'CSV {location}: {error}') from error
+                _write_csv_rows(adapter, db, sql, batch, token)
+            # Some bulk-only errors do not reproduce as single-row statements.
+            raise ValueError(f'CSV {location}: {error}') from error
+        cursor.execute('RELEASE SAVEPOINT baseskiff_csv_batch')
+
+
+def _write_csv_rows(adapter, db, sql, batch, token):
+    for line_number, values in batch:
+        if token is not None:
+            token.raise_if_cancelled()
+        try:
+            adapter._query(db, sql, values)
+        except Exception as error:
+            if token is not None:
+                token.raise_if_cancelled()
+            raise ValueError(f'CSV line {line_number}: {error}') from error
+
+
 def import_csv(adapter, source, *, table, mapping, options=None, cancel_token=None,
                progress=None, batch_size=500, expected_stat=None):
     from pathlib import Path
@@ -124,6 +191,7 @@ def import_csv(adapter, source, *, table, mapping, options=None, cancel_token=No
         raise ValueError('Unknown mapped table column.')
     selected = list(mapping.items())
     sql = f'INSERT INTO {adapter.table_sql(table)} ({", ".join(adapter.quote(name) for _, name in selected)}) VALUES ({", ".join(adapter.binds(len(selected)))})'
+    batch_size = max(1, min(5000, int(batch_size)))
     count = 0
     callback = adapter.cancel
     if cancel_token is not None:
@@ -136,6 +204,8 @@ def import_csv(adapter, source, *, table, mapping, options=None, cancel_token=No
             if not header or max(mapping) >= len(header):
                 raise ValueError('CSV header does not match the mapping.')
             with adapter.session(cancel_token) as db:
+                batch = []
+                batch_chars = 0
                 for row in _csv_rows(reader):
                     if cancel_token is not None:
                         cancel_token.raise_if_cancelled()
@@ -145,18 +215,29 @@ def import_csv(adapter, source, *, table, mapping, options=None, cancel_token=No
                         values = [convert_csv_value(row[index], columns[name], options) for index, name in selected]
                         if adapter.kind == 'SQLite':
                             values = [value.isoformat() if isinstance(value, time) else value for value in values]
-                        adapter._query(db, sql, values)
+                        values = adapter._bind_values(values)
                     except QueryCancelled:
                         raise
                     except Exception as error:
                         if cancel_token is not None:
                             cancel_token.raise_if_cancelled()
                         raise ValueError(f'CSV line {reader.line_num}: {error}') from error
-                    count += 1
-                    if progress is not None and count % max(1, batch_size) == 0:
+                    batch.append((reader.line_num, values))
+                    batch_chars += sum(len(row[index]) for index, _ in selected)
+                    if len(batch) >= batch_size or batch_chars >= 2 * 1024 * 1024:
+                        _write_csv_batch(adapter, db, sql, batch, cancel_token)
+                        count += len(batch)
+                        batch.clear()
+                        batch_chars = 0
+                        if progress is not None:
+                            progress(count)
+                if batch:
+                    _write_csv_batch(adapter, db, sql, batch, cancel_token)
+                    count += len(batch)
+                    if progress is not None:
                         progress(count)
-                if progress is not None:
-                    progress(count)
+                elif not count and progress is not None:
+                    progress(0)
                 if cancel_token is not None:
                     cancel_token.raise_if_cancelled()
         return QueryResult(affected=count, total=count)

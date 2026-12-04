@@ -1,10 +1,20 @@
-name: Native macOS migration checks
+name: Native macOS checks
 on:
   workflow_dispatch:
   push:
-    branches: [codex/macos-native]
+    branches: [main, master, codex/macos-native]
+    tags: ['v*']
   pull_request:
-    paths: ['macos/**', 'baseskiff/native/**', 'BaseSkiffWorker.spec', 'scripts/build_native.py', '.github/workflows/native-macos.yml']
+    paths:
+      - 'macos/**'
+      - 'baseskiff/**'
+      - 'tests/**'
+      - 'assets/**'
+      - 'requirements.txt'
+      - 'pyproject.toml'
+      - 'BaseSkiffWorker.spec'
+      - 'scripts/build*.py'
+      - '.github/workflows/native-macos.yml'
 permissions:
   contents: read
 jobs:

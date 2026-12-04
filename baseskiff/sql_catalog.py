@@ -63,11 +63,11 @@ class CatalogTools:
                 JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND n.nspname NOT IN ('pg_catalog','information_schema')
                 ORDER BY schema,kind,name'''
         elif engine == 'MySQL':
-            sql = '''SELECT TABLE_SCHEMA AS schema,TABLE_NAME AS name,CASE TABLE_TYPE WHEN 'VIEW' THEN 'view' ELSE 'table' END AS kind
+            sql = '''SELECT TABLE_SCHEMA AS `schema`,TABLE_NAME AS name,CASE TABLE_TYPE WHEN 'VIEW' THEN 'view' ELSE 'table' END AS kind
                 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
                 UNION ALL SELECT ROUTINE_SCHEMA,ROUTINE_NAME,LOWER(ROUTINE_TYPE) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE()
                 UNION ALL SELECT TRIGGER_SCHEMA,TRIGGER_NAME,'trigger' FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()
-                ORDER BY schema,kind,name'''
+                ORDER BY `schema`,kind,name'''
         else:
             sql = '''SELECT USER AS schema,OBJECT_NAME AS name,LOWER(OBJECT_TYPE) AS kind FROM user_objects
                 WHERE OBJECT_TYPE IN ('TABLE','VIEW','SEQUENCE','FUNCTION','PROCEDURE','TRIGGER','INDEX')

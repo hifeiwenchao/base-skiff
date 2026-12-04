@@ -43,6 +43,18 @@ import SwiftUI
   var streamWrites: Bool {
     ["add", "delete", "trim", "ack", "claim", "groupcreate", "groupdelete"].contains(streamOperation)
   }
+  func workerLost(_ message: String) {
+    let wasActive = active
+    sessionID = nil
+    lastSessionID = nil
+    pollingTask?.cancel()
+    pollingTask = nil
+    buffered = 0
+    if wasActive {
+      sessionState = "disconnected"
+      error = message
+    }
+  }
   func acceptPoll(_ result: WireValue, session: String) {
     guard sessionID == session else { return }
     sessionState = text(result["state"], "subscribed")

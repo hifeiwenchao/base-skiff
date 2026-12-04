@@ -1,5 +1,6 @@
 """Custom table conditions and staged SQL grid edits."""
 import sqlite3
+from decimal import Decimal
 
 import pytest
 from PySide6.QtCore import QThreadPool
@@ -108,6 +109,45 @@ def test_sql_grid_changes_reject_a_row_deleted_before_commit(local_service):
             "people",
             updates=[({"id": 1}, {"score": 31})],
         )
+
+
+@pytest.mark.parametrize("operation", ["update", "delete"])
+def test_sql_grid_rejects_a_concurrently_modified_row(local_service, operation):
+    service, connection = local_service
+    originals = service.fetch_rows(connection.id, "people", order_by="id").rows[:2]
+    service.update_row(connection.id, "people", {"id": 2}, {"score": None})
+
+    updates = [({"id": 1}, {"score": 31})]
+    deletes = []
+    if operation == "update":
+        updates.append(({"id": 2}, {"name": "Robert"}))
+    else:
+        deletes.append({"id": 2})
+    with pytest.raises(ValueError, match="changed or was deleted.*score"):
+        service.apply_grid_changes(
+            connection.id, "people", updates=updates, deletes=deletes, originals=originals,
+        )
+
+    rows = service.fetch_rows(connection.id, "people", order_by="id").rows
+    assert rows[:2] == [originals[0], {"id": 2, "name": "Bob", "score": None}]
+
+
+def test_grid_snapshot_comparison_preserves_sql_nan_and_json_types():
+    from baseskiff.adapters import _same_grid_value
+
+    assert _same_grid_value([float("nan"), Decimal("NaN")], [float("nan"), Decimal("NaN")])
+    assert not _same_grid_value({"flags": [True]}, {"flags": [1]})
+
+
+def test_sql_grid_conflict_check_uses_the_browsed_projection(local_service):
+    service, connection = local_service
+    service.execute(connection.id, "ALTER TABLE people ADD COLUMN doubled AS (score * 2)")
+    original = service.fetch_rows(connection.id, "people", order_by="id").rows[0]
+    assert original["doubled"] == 60
+    result = service.apply_grid_changes(
+        connection.id, "people", updates=[({"id": 1}, {"score": 31})], originals=[original],
+    )
+    assert result.affected == 1
 
 
 @pytest.fixture

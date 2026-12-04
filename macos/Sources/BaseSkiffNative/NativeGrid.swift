@@ -81,7 +81,7 @@ struct NativeGrid: NSViewRepresentable {
   {
     var parent: NativeGrid
     weak var table: NSTableView?
-    private var rendered: [[String]] = []
+    private var hasLoaded = false
     private var applying = false
     init(_ parent: NativeGrid) { self.parent = parent }
     func refresh(_ value: NativeGrid) {
@@ -89,16 +89,14 @@ struct NativeGrid: NSViewRepresentable {
         parent = value
         return
       }
+      let previous = parent
       let schemaChanged =
-        parent.columns != value.columns || table.tableColumns.count != value.columns.count
-      let dataChanged =
-        schemaChanged || parent.rows != value.rows || rendered.count != value.rows.count
-        || parent.fontSize != value.fontSize || parent.editableColumns != value.editableColumns
-        || parent.protectedColumns != value.protectedColumns
-        || parent.changedCells != value.changedCells || parent.deletedRows != value.deletedRows
-        || parent.insertedRows != value.insertedRows
+        previous.columns != value.columns || table.tableColumns.count != value.columns.count
+      let reloadAll = !hasLoaded || schemaChanged || previous.rows.count != value.rows.count
+      hasLoaded = true
       parent = value
-      table.rowHeight = CGFloat(max(20, value.rowHeight))
+      let rowHeight = CGFloat(max(20, value.rowHeight))
+      if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
       if schemaChanged {
         for column in table.tableColumns { table.removeTableColumn(column) }
         for name in value.columns {
@@ -109,23 +107,31 @@ struct NativeGrid: NSViewRepresentable {
           table.addTableColumn(column)
         }
       }
-      if dataChanged {
+      if reloadAll {
         let origin = table.enclosingScrollView?.contentView.bounds.origin
-        rendered = value.rows.map { row in
-          value.columns.map { String((row[$0]?.displayText ?? "NULL").prefix(2048)) }
-        }
         applying = true
         table.reloadData()
         applying = false
         if let origin { table.enclosingScrollView?.contentView.scroll(to: origin) }
+      } else {
+        let rows = changedRows(from: previous, to: value)
+        if !rows.isEmpty {
+          applying = true
+          table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(table.tableColumns.indices))
+          applying = false
+        }
       }
-      for column in table.tableColumns {
-        let image =
-          column.identifier.rawValue == value.sortColumn
-          ? NSImage(
-            systemSymbolName: value.sortDescending ? "chevron.down" : "chevron.up",
-            accessibilityDescription: value.sortDescending ? "Descending" : "Ascending") : nil
-        table.setIndicatorImage(image, in: column)
+      if reloadAll || previous.sortColumn != value.sortColumn
+        || previous.sortDescending != value.sortDescending
+      {
+        for column in table.tableColumns {
+          let image =
+            column.identifier.rawValue == value.sortColumn
+            ? NSImage(
+              systemSymbolName: value.sortDescending ? "chevron.down" : "chevron.up",
+              accessibilityDescription: value.sortDescending ? "Descending" : "Ascending") : nil
+          table.setIndicatorImage(image, in: column)
+        }
       }
       let selected = value.selectedRow.flatMap { value.rows.indices.contains($0) ? $0 : nil }
       let desired: IndexSet
@@ -142,6 +148,26 @@ struct NativeGrid: NSViewRepresentable {
         applying = false
       }
     }
+    private func changedRows(from previous: NativeGrid, to value: NativeGrid) -> IndexSet {
+      if previous.fontSize != value.fontSize || previous.editableColumns != value.editableColumns
+        || (previous.onEdit == nil) != (value.onEdit == nil)
+      {
+        return IndexSet(value.rows.indices)
+      }
+      if previous.rows == value.rows, previous.protectedColumns == value.protectedColumns,
+        previous.changedCells == value.changedCells, previous.deletedRows == value.deletedRows,
+        previous.insertedRows == value.insertedRows
+      {
+        return []
+      }
+      return IndexSet(value.rows.indices.filter { index in
+        previous.rows[index] != value.rows[index]
+          || previous.protectedColumns[index] != value.protectedColumns[index]
+          || previous.changedCells[index] != value.changedCells[index]
+          || previous.deletedRows.contains(index) != value.deletedRows.contains(index)
+          || previous.insertedRows.contains(index) != value.insertedRows.contains(index)
+      })
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { parent.rows.count }
     func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
       parent.onSortColumn?(tableColumn.identifier.rawValue)
@@ -149,9 +175,7 @@ struct NativeGrid: NSViewRepresentable {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
       -> NSView?
     {
-      guard let column = tableColumn,
-        let index = parent.columns.firstIndex(of: column.identifier.rawValue), row < rendered.count
-      else { return nil }
+      guard let column = tableColumn, parent.rows.indices.contains(row) else { return nil }
       let identifier = NSUserInterfaceItemIdentifier("cell-" + column.identifier.rawValue)
       let cell =
         tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView
@@ -174,11 +198,12 @@ struct NativeGrid: NSViewRepresentable {
       }
       let field = cell.textField!
       let name = column.identifier.rawValue
+      let text = parent.rows[row][name]?.displayText ?? "NULL"
       let deleted = parent.deletedRows.contains(row)
       let attributes: [NSAttributedString.Key: Any] =
         deleted ? [.strikethroughStyle: NSUnderlineStyle.single.rawValue] : [:]
       field.attributedStringValue = NSAttributedString(
-        string: rendered[row][index], attributes: attributes)
+        string: String(text.prefix(2048)), attributes: attributes)
       field.drawsBackground =
         deleted || parent.insertedRows.contains(row)
         || parent.changedCells[row]?.contains(name) == true
@@ -195,12 +220,8 @@ struct NativeGrid: NSViewRepresentable {
       field.isEditable = canEdit(row: row, column: column.identifier.rawValue)
       field.isSelectable = true
       field.delegate = self
-      field.textColor =
-        parent.rows[row][column.identifier.rawValue].map {
-          $0.displayText == "NULL" ? .secondaryLabelColor : .labelColor
-        } ?? .secondaryLabelColor
-      field.toolTip = String(
-        (parent.rows[row][column.identifier.rawValue]?.displayText ?? "NULL").prefix(4096))
+      field.textColor = text == "NULL" ? .secondaryLabelColor : .labelColor
+      field.toolTip = String(text.prefix(4096))
       return cell
     }
     func canSetNull(row: Int, column: String) -> Bool {
@@ -225,11 +246,10 @@ struct NativeGrid: NSViewRepresentable {
     func controlTextDidBeginEditing(_ obj: Notification) {
       guard let field = obj.object as? NSTextField, let table else { return }
       let row = table.row(for: field)
-      let column = table.column(for: field)
-      guard row >= 0, column >= 0, column < parent.columns.count,
-        canEdit(row: row, column: parent.columns[column])
+      guard let name = columnName(at: table.column(for: field), in: table),
+        canEdit(row: row, column: name)
       else { return }
-      let full = parent.rows[row][parent.columns[column]]?.displayText ?? "NULL"
+      let full = parent.rows[row][name]?.displayText ?? "NULL"
       field.stringValue = full
       // NSTextField's shared field editor already exists when this notification arrives.
       // Install the full source there as well so editing the 2 KiB preview cannot erase its tail.
@@ -241,11 +261,10 @@ struct NativeGrid: NSViewRepresentable {
     func controlTextDidEndEditing(_ obj: Notification) {
       guard let field = obj.object as? NSTextField, let table else { return }
       let row = table.row(for: field)
-      let column = table.column(for: field)
-      guard row >= 0, column >= 0, column < parent.columns.count,
-        canEdit(row: row, column: parent.columns[column])
+      guard let name = columnName(at: table.column(for: field), in: table),
+        canEdit(row: row, column: name)
       else { return }
-      parent.onEdit?(row, parent.columns[column], field.stringValue)
+      parent.onEdit?(row, name, field.stringValue)
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
       guard !applying, let table else { return }
@@ -262,11 +281,9 @@ struct NativeGrid: NSViewRepresentable {
       guard let table else { return nil }
       let point = table.convert(event.locationInWindow, from: nil)
       let row = table.row(at: point)
-      let column = table.column(at: point)
-      guard parent.rows.indices.contains(row), parent.columns.indices.contains(column) else {
-        return nil
-      }
-      let name = parent.columns[column]
+      guard parent.rows.indices.contains(row),
+        let name = columnName(at: table.column(at: point), in: table)
+      else { return nil }
       menuTarget = (row, name)
       let menu = NSMenu()
       let copy = menu.addItem(
@@ -278,6 +295,11 @@ struct NativeGrid: NSViewRepresentable {
         null.target = self
       }
       return menu
+    }
+    private func columnName(at index: Int, in table: NSTableView) -> String? {
+      let columns = table.tableColumns
+      guard columns.indices.contains(index) else { return nil }
+      return columns[index].identifier.rawValue
     }
     @objc private func copyField() {
       guard let (row, column) = menuTarget, parent.rows.indices.contains(row) else { return }

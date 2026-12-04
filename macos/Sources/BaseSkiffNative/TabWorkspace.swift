@@ -325,11 +325,13 @@ struct TabWorkspace: View {
   var transactionBar: some View {
     HStack(spacing: 8) {
       Text(
-        tab.sqlSessionID == nil
+        tab.transactionState == "lost"
+          ? store.t("事务会话已断开，请核实数据库状态", "Transaction session lost. Verify the database state.")
+          : tab.sqlSessionID == nil
           ? store.t("自动提交", "Auto-commit")
           : store.t("事务", "Transaction") + " · " + tab.transactionState
       ).font(.system(size: 11, weight: .medium)).foregroundStyle(
-        tab.sqlSessionID == nil ? Color.muted : Color.orange)
+        tab.sqlSessionID == nil && tab.transactionState != "lost" ? Color.muted : Color.orange)
       Button(store.t("开始事务", "Begin")) { Task { await store.sqlTransaction(tab, action: "begin") } }
         .disabled(tab.busy || tab.sqlSessionID != nil && tab.transactionState != "idle")
       Button(store.t("提交事务", "Commit")) {

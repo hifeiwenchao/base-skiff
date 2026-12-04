@@ -559,6 +559,11 @@ class DatabaseService(SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServ
                 options["after_key"] = after_key
             if cancel_token is not None:
                 options["cancel_token"] = cancel_token
+        elif connection.kind == "MongoDB":
+            if not count_total:
+                options["count_total"] = False
+            if after_key is not None:
+                options["after_key"] = after_key
         callback = getattr(adapter, "cancel", None)
         try:
             if cancel_token is not None:
@@ -671,7 +676,8 @@ class DatabaseService(SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServ
         description = f"DELETE {history_table(table)} WHERE {history_value(keys_list)}"
         return self._perform(connection_id, description, lambda adapter: adapter.delete_rows(table, keys_list), database=database)
 
-    def apply_grid_changes(self, connection_id, table, *, updates=(), inserts=(), deletes=(), database=None) -> QueryResult:
+    def apply_grid_changes(self, connection_id, table, *, updates=(), inserts=(), deletes=(),
+                           originals=None, database=None) -> QueryResult:
         updates, inserts, deletes = list(updates or ()), list(inserts or ()), list(deletes or ())
         connection = self._operation_connection(connection_id, database=database)
         if connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
@@ -682,7 +688,8 @@ class DatabaseService(SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServ
         def mutate(adapter):
             if adapter.connection.kind not in {"SQLite", "PostgreSQL", "MySQL", "Oracle"}:
                 raise ValueError("Staged grid editing requires a SQL table.")
-            return adapter.apply_grid_changes(table, updates=updates, inserts=inserts, deletes=deletes)
+            return adapter.apply_grid_changes(table, updates=updates, inserts=inserts, deletes=deletes,
+                                              originals=originals)
 
         return self._perform(connection_id, description, mutate, database=database)
 
