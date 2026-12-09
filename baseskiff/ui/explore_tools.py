@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..native.wire import encode
+from ..typed_json import encode
 from .dialog_layout import fit_dialog
 from .theme import STYLE
 

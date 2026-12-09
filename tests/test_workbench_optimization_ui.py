@@ -246,3 +246,52 @@ def test_complete_small_table_shows_actual_total_without_count(qtbot, tmp_path):
     assert not window.next_button.isEnabled()
     assert not window.count_total_button.isChecked()
     window.close()
+
+
+def test_export_driver_error_survives_progress_dialog_cleanup(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    window = ready_window(qtbot, tmp_path)
+    tokens, errors = [], []
+
+    def failed_export(*args, cancel_token, **kwargs):
+        tokens.append(cancel_token)
+        raise OSError('export destination is full')
+
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(tmp_path / 'full.csv'), 'CSV'))
+    monkeypatch.setattr(window.service, 'export_csv', failed_export)
+    monkeypatch.setattr(window, 'show_error', errors.append)
+    window.export_all_data()
+    qtbot.waitUntil(lambda: not window.busy)
+    assert errors == ['export destination is full']
+    assert not tokens[0].cancelled
+    window.close()
+
+
+def test_cancelling_full_export_interrupts_only_its_job(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    window = ready_window(qtbot, tmp_path)
+    ready, interrupted = Event(), Event()
+    errors = []
+
+    def waiting_export(*args, cancel_token, **kwargs):
+        cancel_token.bind(interrupted.set)
+        ready.set()
+        if not interrupted.wait(3):
+            raise TimeoutError('missing cancellation')
+        cancel_token.raise_if_cancelled()
+
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(tmp_path / 'cancel.csv'), 'CSV'))
+    monkeypatch.setattr(window.service, 'export_csv', waiting_export)
+    monkeypatch.setattr(window, 'show_error', errors.append)
+    window.export_all_data()
+    qtbot.waitUntil(ready.is_set)
+    progress, = window._export_jobs
+    progress.close()
+    qtbot.waitUntil(lambda: not window.busy)
+    assert interrupted.is_set()
+    assert window.footer_detail.text() == 'Export cancelled'
+    assert not errors
+    assert not window._export_jobs
+    window.close()

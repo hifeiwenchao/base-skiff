@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .data_transfer import CsvOptions
-from .native.wire import decode, encode
+from .typed_json import decode, encode
 
 
 def _cell(value):
@@ -133,7 +133,7 @@ class ResultToolsMixin:
     def linked_rows(self, connection_id, table, filters):
         if not filters:
             raise ValueError('Select a foreign key.')
-        with self._catalog_tools()._adapter(connection_id) as adapter:
+        with self._catalog_tools().read_adapter(connection_id) as adapter:
             allowed = {c.name for c in adapter.get_schema(table)}
             if set(filters) - allowed:
                 raise ValueError('Unknown relationship column.')

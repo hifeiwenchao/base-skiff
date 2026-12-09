@@ -5,19 +5,18 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock
 
 from sqlglot import exp
 
-from .adapters import SQLAdapter
+from .adapters import adapter_scope
 from .cancellation import CancellationToken, QueryCancelled
 from .models import QueryResult
-from .native.wire import decode, encode
 from .sql_editor import tokens
 from .sql_language import _supported, parse_sql
+from .typed_json import decode, encode
 
 
 def script_statements(script, engine):
@@ -235,18 +234,6 @@ class ScriptRunner:
                 self._temporary.cleanup()
                 self._closed = True
 
-    @contextmanager
-    def _analysis_adapter(self, connection):
-        # Actual analysis executes the SELECT. Server-side read-only transactions
-        # protect against SELECT functions with write side effects.
-        connection = replace(connection, read_only=True)
-        if connection.ssh_enabled:
-            from .ssh import ssh_endpoint
-            with ssh_endpoint(connection) as endpoint:
-                yield SQLAdapter(connection, endpoint=endpoint)
-        else:
-            yield SQLAdapter(connection)
-
     def actual_analyze(self, connection_id, query, cancel_token=None):
         connection = self.service._connection(connection_id)
         if connection.kind not in {'PostgreSQL', 'MySQL'}:
@@ -254,7 +241,8 @@ class ScriptRunner:
         nodes = parse_sql(query, connection.kind)
         if len(nodes) != 1 or not isinstance(nodes[0], exp.Select) or any(isinstance(value, exp.Into) for value in nodes[0].walk()):
             raise ValueError('Actual analysis requires a single SELECT without INTO.')
-        with self._analysis_adapter(connection) as adapter:
+        # EXPLAIN ANALYZE executes the query. Enforce read-only at the driver level.
+        with adapter_scope(replace(connection, read_only=True)) as adapter:
             query = adapter._select_statement(query)
             prefix = 'EXPLAIN (ANALYZE, FORMAT JSON) ' if connection.kind == 'PostgreSQL' else 'EXPLAIN ANALYZE '
             callback = adapter.cancel

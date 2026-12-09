@@ -1,8 +1,7 @@
 """Read-only SQL catalogs, normalized schema snapshots and migration previews."""
-from contextlib import contextmanager
 from dataclasses import asdict, replace
 
-from .adapters import SQLAdapter
+from .adapters import adapter_scope
 from .sql_structure import StructureDraft
 
 _SUPPORTED = {
@@ -20,19 +19,11 @@ class CatalogTools:
         self._resolver = connection_resolver
         self.max_objects = max_objects
 
-    @contextmanager
-    def _adapter(self, connection_id):
+    def read_adapter(self, connection_id):
         connection = replace(self._resolver(connection_id), read_only=True)
         if connection.kind not in _SUPPORTED:
             raise ValueError('SQL catalogs require a SQL connection.')
-        if connection.ssh_enabled:
-            if connection.kind == 'SQLite':
-                raise ValueError('SQLite does not support SSH tunnels.')
-            from .ssh import ssh_endpoint
-            with ssh_endpoint(connection) as endpoint:
-                yield SQLAdapter(connection, endpoint=endpoint)
-        else:
-            yield SQLAdapter(connection)
+        return adapter_scope(connection)
 
     @staticmethod
     def _rows(adapter, db, sql, values=(), limit=5001):
@@ -40,7 +31,7 @@ class CatalogTools:
         return [{key.lower(): value for key, value in row.items()} for row in result.rows], result.truncated
 
     def list_objects(self, connection_id, types=None):
-        with self._adapter(connection_id) as adapter:
+        with self.read_adapter(connection_id) as adapter:
             return self._list(adapter, types)
 
     def _list(self, adapter, types=None):
@@ -81,7 +72,7 @@ class CatalogTools:
                 'supported_types': sorted(_SUPPORTED[engine])}
 
     def definition(self, connection_id, kind, name, schema=''):
-        with self._adapter(connection_id) as adapter:
+        with self.read_adapter(connection_id) as adapter:
             return self._definition(adapter, kind, name, schema)
 
     def _definition(self, adapter, kind, name, schema=''):
@@ -138,7 +129,7 @@ class CatalogTools:
         return row['schema'] + '.' + row['name'] if row['schema'] and adapter.kind == 'PostgreSQL' else row['name']
 
     def snapshot(self, connection_id):
-        with self._adapter(connection_id) as adapter:
+        with self.read_adapter(connection_id) as adapter:
             listing = self._list(adapter, {'table', 'view'} )
             objects = []
             metadata_truncated = False
@@ -218,7 +209,7 @@ class CatalogTools:
                 'direction': 'left_to_right', 'executed': False}
 
     def relationships(self, connection_id):
-        with self._adapter(connection_id) as adapter:
+        with self.read_adapter(connection_id) as adapter:
             listing = self._list(adapter, {'table'})
             nodes = [dict(row, id='.'.join(value for value in (row['schema'], row['name']) if value)) for row in listing['rows']]
             edges = []
@@ -236,7 +227,7 @@ class CatalogTools:
                     'truncated': listing['truncated'], 'source': 'foreign_keys'}
 
     def references(self, connection_id, kind, name, schema=''):
-        with self._adapter(connection_id) as adapter:
+        with self.read_adapter(connection_id) as adapter:
             if kind not in _SUPPORTED[adapter.kind]:
                 raise ValueError('Unsupported catalog object type for this engine.')
             if adapter.kind == 'SQLite':

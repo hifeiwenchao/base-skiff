@@ -6,8 +6,8 @@ from decimal import Decimal
 from math import isfinite
 
 from .adapters import _same_grid_value
-from .native.wire import encode
 from .sql_catalog import CatalogTools
+from .typed_json import encode
 
 _MAX_DIFF_ROWS = 5000
 _MAX_METADATA_ROWS = 20000
@@ -130,7 +130,7 @@ class ExploreToolsServiceMixin:
         if not isinstance(filters, Mapping):
             raise ValueError('Filters must map column names to exact values.')
         catalog = CatalogTools(self._connection)
-        with catalog._adapter(left_connection_id) as left, catalog._adapter(right_connection_id) as right:
+        with catalog.read_adapter(left_connection_id) as left, catalog.read_adapter(right_connection_id) as right:
             if left.kind != right.kind:
                 raise ValueError('Choose two SQL connections of the same database type.')
             left_schema, right_schema = left.get_schema(left_table), right.get_schema(right_table)
@@ -161,7 +161,7 @@ class ExploreToolsServiceMixin:
         entries = []
         truncation = False
         scanned = 0
-        with catalog._adapter(connection_id) as adapter:
+        with catalog.read_adapter(connection_id) as adapter:
             listing = catalog._list(adapter)
             objects = listing['rows']
             truncation |= listing['truncated']

@@ -1,5 +1,5 @@
 """CSV encoding, import preview and explicit target-column mapping."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -8,14 +8,43 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressDialog,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
 
+from baseskiff.cancellation import CancellationToken
 from baseskiff.data_transfer import CsvOptions
 from baseskiff.ui.dialog_layout import configure_buttons, configure_form, fit_dialog
 from baseskiff.ui.theme import STYLE
+
+
+class CsvTransferProgress(QProgressDialog):
+    processed = Signal(object)
+
+    def __init__(self, parent, title, preparing, dispatch_interrupt):
+        super().__init__(preparing, parent.t('取消', 'Cancel'), 0, 0, parent)
+        self.setWindowTitle(title)
+        self.setMinimumDuration(0)
+        self.token = CancellationToken()
+        self._t = parent.t
+        self._dispatch_interrupt = dispatch_interrupt
+        self.processed.connect(self._update_progress)
+        self.canceled.connect(self.request_cancel)
+
+    @Slot(object)
+    def _update_progress(self, count):
+        self.setLabelText(self._t(f'已处理 {count:,} 行…', f'Processed {count:,} rows…'))
+
+    def request_cancel(self):
+        if not self.token.cancel(self._dispatch_interrupt):
+            self.setLabelText(self._t('正在提交，等待确认…', 'Committing; waiting for confirmation…'))
+
+    def finish(self):
+        # close() emits canceled even when a worker finishes on its own.
+        self.hide()
+        self.deleteLater()
 
 
 class CsvOptionsDialog(QDialog):

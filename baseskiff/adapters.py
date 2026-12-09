@@ -1947,14 +1947,17 @@ class SSHAdapter:
     def __init__(self, connection):
         self.connection = connection
 
-    def _run(self, method, *args, **kwargs):
+    @contextmanager
+    def routed(self):
         from .ssh import ssh_endpoint
+        with ssh_endpoint(self.connection) as endpoint:
+            yield _direct_adapter(self.connection, endpoint=endpoint)
+
+    def _run(self, method, *args, **kwargs):
         token = kwargs.get("cancel_token")
         if token is not None:
             token.raise_if_cancelled()
-        with ssh_endpoint(self.connection) as endpoint:
-            adapter = _direct_adapter(self.connection, endpoint=endpoint)
-            token = kwargs.get("cancel_token")
+        with self.routed() as adapter:
             callback = getattr(adapter, "cancel", None)
             if token is not None and callback is not None:
                 token.bind(callback)
@@ -2079,3 +2082,14 @@ def adapter_for(connection: Connection):
             raise ValueError(f"Unsupported database type: {connection.kind}")
         return SSHAdapter(connection)
     return _direct_adapter(connection)
+
+
+@contextmanager
+def adapter_scope(connection: Connection):
+    """Keep the direct adapter and its optional tunnel alive for a multi-step operation."""
+    adapter = adapter_for(connection)
+    if isinstance(adapter, SSHAdapter):
+        with adapter.routed() as direct:
+            yield direct
+    else:
+        yield adapter

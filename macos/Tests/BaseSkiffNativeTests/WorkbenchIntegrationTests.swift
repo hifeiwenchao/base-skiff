@@ -61,6 +61,28 @@ final class WorkbenchIntegrationTests: XCTestCase {
 }
 
 extension WorkbenchIntegrationTests {
+  @MainActor func testSettingNullTracksOnlyChangesToExistingRowsAndPreservesExplicitInsertNulls() {
+    let store = WorkbenchStore()
+    let tab = WorkTab(
+      connection: .object(["id": .string("c"), "kind": .string("SQLite")]), database: "",
+      object: .string("t"), mode: "table", title: "t")
+    tab.schema = [
+      .object(["name": .string("id"), "primary_key": .bool(true)]),
+      .object(["name": .string("value"), "data_type": .string("TEXT")]),
+    ]
+    tab.originalRows = [["id": .int(1), "value": .null]]
+    tab.rows = tab.originalRows
+    store.setNull(tab, row: 0, column: "value")
+    XCTAssertEqual(tab.pending, 0)
+    store.edit(tab, row: 0, column: "value", value: "changed")
+    XCTAssertEqual(tab.pending, 1)
+    store.setNull(tab, row: 0, column: "value")
+    XCTAssertTrue(tab.updates.isEmpty)
+    store.addRow(tab)
+    store.setNull(tab, row: 1, column: "value")
+    XCTAssertEqual(tab.inserts, [["value": .null]])
+  }
+
   @MainActor func testBusyCommitRejectsStagingRevertAndClose() {
     let store = WorkbenchStore()
     let tab = WorkTab(

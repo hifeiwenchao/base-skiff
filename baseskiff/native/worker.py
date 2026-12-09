@@ -28,7 +28,7 @@ from ..models import (
 )
 from ..service import DatabaseService
 from ..sql_structure import ConstraintInfo, StructureDraft
-from .wire import decode, encode
+from ..typed_json import decode, encode
 
 VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024

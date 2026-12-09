@@ -148,7 +148,7 @@ def test_mysql_partial_ddl_reports_committed_prefix(tmp_path, monkeypatch):
     @contextmanager
     def route(_):
         yield adapter
-    monkeypatch.setattr(manager, '_adapter', route)
+    monkeypatch.setattr('baseskiff.migrations.adapter_scope', route)
     result = manager.apply(connection.id, directory)
     file = result['files'][0]
     assert file['state'] == 'failed'

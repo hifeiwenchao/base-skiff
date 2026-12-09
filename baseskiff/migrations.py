@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .adapters import SQLAdapter, require_writable
+from .adapters import adapter_scope, require_writable
 from .cancellation import QueryCancelled
 from .sql_editor import tokens
 
@@ -200,17 +200,6 @@ class MigrationManager:
                                status='ready' if valid and snapshot_valid else 'checksum_mismatch'))
         return result
 
-    @contextmanager
-    def _adapter(self, connection):
-        if connection.ssh_enabled:
-            if connection.kind == 'SQLite':
-                raise ValueError('SQLite does not support SSH tunnels.')
-            from .ssh import ssh_endpoint
-            with ssh_endpoint(connection) as endpoint:
-                yield SQLAdapter(connection, endpoint=endpoint)
-        else:
-            yield SQLAdapter(connection)
-
     @staticmethod
     def _query(adapter, db, sql, parameters=(), cancel_token=None):
         if adapter.kind == 'SQLite':
@@ -274,7 +263,7 @@ class MigrationManager:
         target = _digest(json.dumps({key:getattr(connection,key) for key in ('kind','host','port','database','path','ssh_enabled','ssh_host','ssh_port')}, sort_keys=True).encode())
         if cancel_token is not None:
             cancel_token.raise_if_cancelled()
-        with self._adapter(connection) as adapter:
+        with adapter_scope(connection) as adapter:
             db = adapter._open(cancel_token) if cancel_token is not None else adapter._open()
             with adapter._active_db_lock:
                 adapter._active_db = db

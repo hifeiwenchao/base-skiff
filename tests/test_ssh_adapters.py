@@ -409,3 +409,29 @@ def test_mongo_tls_pool_cannot_disable_certificate_verification(invalid_context)
 
     with pytest.raises(RuntimeError, match="requires|verification"):
         mongo_tls_pool("private.db")((ENDPOINT.host, ENDPOINT.port), PoolOptions(ssl_context=invalid_context))
+
+
+def test_multi_step_catalog_keeps_one_read_only_route_until_failure(monkeypatch):
+    from baseskiff.sql_catalog import CatalogTools
+
+    connection = Connection(name="catalog", kind="PostgreSQL", ssh_enabled=True)
+    events = []
+
+    @contextmanager
+    def endpoint(scoped):
+        assert scoped.read_only
+        events.append("open")
+        try:
+            yield ENDPOINT
+        finally:
+            events.append("close")
+
+    monkeypatch.setitem(sys.modules, "baseskiff.ssh", SimpleNamespace(ssh_endpoint=endpoint))
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with CatalogTools(lambda _: connection).read_adapter("catalog") as adapter:
+            assert isinstance(adapter, adapters.SQLAdapter)
+            assert adapter.endpoint is ENDPOINT
+            assert events == ["open"]
+            raise RuntimeError("interrupted")
+    assert events == ["open", "close"]
+    assert not connection.read_only

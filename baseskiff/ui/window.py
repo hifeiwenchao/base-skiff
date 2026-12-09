@@ -47,7 +47,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
-    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -74,7 +73,7 @@ from baseskiff.redis_codec import json_safe, safe_text
 from baseskiff.service import DatabaseService
 from baseskiff.sql_diagnostics import structured_sql_error
 from baseskiff.ui.connection_type import ConnectionTypeDialog
-from baseskiff.ui.data_transfer import CsvImportDialog, CsvOptionsDialog
+from baseskiff.ui.data_transfer import CsvImportDialog, CsvOptionsDialog, CsvTransferProgress
 from baseskiff.ui.dialogs import ConnectionDialog, RedisKeyDialog, RowDialog
 from baseskiff.ui.editor import QueryEditor, QueryHighlighter
 from baseskiff.ui.explore_tools import ExploreToolsDialog, RelatedRowsDialog
@@ -249,7 +248,6 @@ class StatusDelegate(QStyledItemDelegate):
 
 
 class MainWindow(QMainWindow):
-    export_progress = Signal(object, int)
     def __init__(self, service=None, language=None):
         super().__init__()
         self.service = service or DatabaseService()
@@ -284,7 +282,7 @@ class MainWindow(QMainWindow):
         self._rows_request = 0
         self._query_running = False
         self._query_cancel_token = None
-        self._export_jobs = {}
+        self._export_jobs = set()
         self._sql_metadata = {}
         self._query_state = ''
         self._query_error = ''
@@ -343,7 +341,6 @@ class MainWindow(QMainWindow):
         self._task_status_timer = QTimer(self)
         self._task_status_timer.setInterval(500)
         self._task_status_timer.timeout.connect(self._update_task_status)
-        self.export_progress.connect(self._update_export_progress)
         self._shortcuts()
         self.retranslate()
         self.connections = self.service.list_connections()
@@ -4267,9 +4264,30 @@ class MainWindow(QMainWindow):
         source = self.query_export_button if query else self.export_button
         menu.exec(source.mapToGlobal(source.rect().bottomLeft()))
 
-    def _update_export_progress(self, dialog, count):
-        if dialog in self._export_jobs:
-            dialog.setLabelText(self.t(f'已处理 {count:,} 行…', f'Processed {count:,} rows…'))
+    def _submit_csv_transfer(self, operation, *, title, preparing, cancelled, on_success):
+        def dispatch_interrupt(callback):
+            self.submit(callback, lambda _: None, lambda _: None)
+
+        progress = CsvTransferProgress(self, title, preparing, dispatch_interrupt)
+        self._export_jobs.add(progress)
+
+        def finish():
+            self._export_jobs.discard(progress)
+            progress.finish()
+
+        def done(result):
+            finish()
+            on_success(result)
+
+        def failed(message):
+            finish()
+            if progress.token.cancelled:
+                self.footer_detail.setText(cancelled)
+            else:
+                self.show_error(message)
+
+        self.submit(partial(operation, cancel_token=progress.token, progress=progress.processed.emit), done, failed)
+        progress.show()
 
     def export_all_data(self, query=False, *, configure=False):
         connection = self.current_connection
@@ -4303,28 +4321,13 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, self.t('导出全部数据库结果', 'Export all database results'), 'export.csv', 'CSV (*.csv)')
         if not path:
             return
-        token = CancellationToken()
-        dialog = QProgressDialog(self.t('准备导出…', 'Preparing export…'), self.t('取消', 'Cancel'), 0, 0, self)
-        dialog.setWindowTitle(self.t('后台导出 CSV', 'Exporting CSV'))
-        dialog.setMinimumDuration(0)
-        self._export_jobs[dialog] = token
-        dialog.canceled.connect(lambda: token.cancel(lambda callback: self.submit(callback, lambda _: None, lambda _: None)))
-        def finish():
-            self._export_jobs.pop(dialog, None)
-            dialog.close()
-            dialog.deleteLater()
         def done(result):
-            finish()
             self.footer_detail.setText(self.t(f'已导出 {result.affected:,} 行 · {path}', f'Exported {result.affected:,} rows · {path}'))
-        def failed(message):
-            finish()
-            if token.cancelled:
-                self.footer_detail.setText(self.t('导出已取消', 'Export cancelled'))
-            else:
-                self.show_error(message)
-        self.submit(self._connection_operation('export_csv', connection, path, **options,
-                    cancel_token=token, progress=lambda count: self.export_progress.emit(dialog, count)), done, failed)
-        dialog.show()
+
+        self._submit_csv_transfer(
+            self._connection_operation('export_csv', connection, path, **options),
+            title=self.t('后台导出 CSV', 'Exporting CSV'), preparing=self.t('准备导出…', 'Preparing export…'),
+            cancelled=self.t('导出已取消', 'Export cancelled'), on_success=done)
 
     def import_table_csv(self):
         state = self._workspace_state()
@@ -4373,36 +4376,19 @@ class MainWindow(QMainWindow):
                 except ValueError as error:
                     self.show_error(str(error))
                     return
-            token = CancellationToken()
-            progress = QProgressDialog(self.t('准备导入…', 'Preparing import…'), self.t('取消', 'Cancel'), 0, 0, self)
-            progress.setWindowTitle(self.t('导入 CSV', 'Import CSV'))
-            progress.setMinimumDuration(0)
-            self._export_jobs[progress] = token
-            def cancel():
-                if not token.cancel(lambda callback: self.submit(callback, lambda _: None, lambda _: None)):
-                    progress.setLabelText(self.t('正在提交，等待确认…', 'Committing; waiting for confirmation…'))
-            progress.canceled.connect(cancel)
-            def finish():
-                self._export_jobs.pop(progress, None)
-                progress.close()
-                progress.deleteLater()
             def done(result):
-                finish()
                 state.dirty = True
                 if not state.closed and self._workspace_is_active(state):
                     self.refresh_data()
                 self.footer_detail.setText(self.t(f'已导入 {result.affected:,} 行', f'Imported {result.affected:,} rows'))
                 self.refresh_catalog(connection)
-            def failed(message):
-                finish()
-                if token.cancelled:
-                    self.footer_detail.setText(self.t('导入已取消并回滚', 'Import cancelled and rolled back'))
-                else:
-                    self.show_error(message)
-            self.submit(self._connection_operation('import_csv', connection, source, table=state.table,
-                mapping=mapping_dialog.mapping(), options=options, cancel_token=token, expected_stat=fingerprint,
-                progress=lambda count: self.export_progress.emit(progress, count)), done, failed)
-            progress.show()
+
+            operation = self._connection_operation(
+                'import_csv', connection, source, table=state.table, mapping=mapping_dialog.mapping(),
+                options=options, expected_stat=fingerprint)
+            self._submit_csv_transfer(
+                operation, title=self.t('导入 CSV', 'Import CSV'), preparing=self.t('准备导入…', 'Preparing import…'),
+                cancelled=self.t('导入已取消并回滚', 'Import cancelled and rolled back'), on_success=done)
         self.submit(prepare, prepared, self.show_error)
 
     def _displayed_result(self, query=False):
@@ -4621,8 +4607,8 @@ class MainWindow(QMainWindow):
             if state.query_cancel_token is not None:
                 state.query_cancel_token.cancel(lambda callback: self.submit(callback, lambda _: None, lambda _: None))
             state.close()
-        for token in self._export_jobs.values():
-            token.cancel(lambda callback: self.submit(callback, lambda _: None, lambda _: None))
+        for progress in self._export_jobs:
+            progress.request_cancel()
         self._task_status_timer.stop()
         self._closed = True
         self.settings.setValue('language', self.language)

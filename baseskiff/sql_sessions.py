@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 
-from .adapters import SQLAdapter
+from .adapters import SQLAdapter, adapter_scope
 from .cancellation import QueryCancelled
 from .models import Connection
 from .sql_editor import tokens
@@ -129,13 +129,7 @@ class SQLSessionRegistry:
             raise ValueError('Manual transactions require a SQL connection.')
         stack = ExitStack()
         try:
-            endpoint = None
-            if connection.ssh_enabled:
-                if connection.kind == 'SQLite':
-                    raise ValueError('SSH tunnels are not supported for SQLite connections.')
-                from .ssh import ssh_endpoint
-                endpoint = stack.enter_context(ssh_endpoint(connection))
-            adapter = SQLAdapter(connection, endpoint=endpoint)
+            adapter = stack.enter_context(adapter_scope(connection))
             db = adapter._open()
             with adapter._active_db_lock:
                 adapter._active_db = db
