@@ -149,6 +149,7 @@ struct TreeTarget {
     }
   }
   @Published var error = ""
+  var activeFavoriteRuns = 0
   @Published var connected = false
   @Published private(set) var connecting = false
   @Published var language = UserDefaults.standard.string(forKey: "native.language") ?? "zh"

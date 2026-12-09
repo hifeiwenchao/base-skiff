@@ -82,4 +82,84 @@ final class CSVTransferTests: XCTestCase {
     }
     XCTAssertNoThrow(try validateCSVDelimiter("\t"))
   }
+
+  func testTransferTemplateAppliesOnlyToTheSameOrderedHeadersAndOptions() {
+    let mapping = [0: "", 1: "target"]
+    let preset = CSVTransferPreset(options: options, headers: preview.headers, mapping: mapping)
+    XCTAssertEqual(
+      CSVTransferPreset(payload: preset.payload)?.mapping(for: preview, allowedColumns: ["target"]),
+      mapping)
+    XCTAssertEqual(preset.mapping(for: preview, allowedColumns: []), [0: "", 1: ""])
+    let changedPreview = CSVImportPreview(
+      source: preview.source, options: options, result: .object(["columns": .array([.string("name")])]))
+    XCTAssertNil(preset.mapping(for: changedPreview, allowedColumns: ["target"]))
+  }
+
+  @MainActor func testLatin1AndConsoleTransferPresetScope() throws {
+    let bytes = try displayedCSVData(
+      columns: ["v"], rows: [["v": .string("é")]], encoding: "latin-1", delimiter: ",",
+      nullValue: "")
+    XCTAssertEqual(bytes, Data([34, 118, 34, 13, 10, 34, 0xe9, 34, 13, 10]))
+    let tab = WorkTab(
+      connection: .object(["id": .string("connection"), "kind": .string("SQLite")]),
+      database: "db", object: .string("customers"), mode: "console", title: "Console")
+    XCTAssertEqual(transferPresetScope(tab)["table"], .string(""))
+  }
+
+  @MainActor func testDisplayedExportsAndTransferPresetThroughWorker() async throws {
+    guard let python = ProcessInfo.processInfo.environment["BASESKIFF_PYTHON"] else {
+      throw XCTSkip("Set BASESKIFF_PYTHON")
+    }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let rpc = RPCClient(workerExecutable: URL(fileURLWithPath: python), arguments: [
+      "-m", "baseskiff.native.worker", "--data-dir", directory.path,
+    ])
+    defer { rpc.stop() }
+    let scope: [String: WireValue] = [
+      "connection_id": .string("connection"), "database": .string("db"), "table": .string("table"),
+    ]
+    let preset = CSVTransferPreset(options: options, headers: preview.headers, mapping: [1: "target"])
+    _ = try await rpc.call("save_transfer_preset", params: scope.merging([
+      "name": .string("Template"), "preset": preset.payload,
+    ]) { _, new in new })
+    let presets = try await rpc.call("transfer_presets", params: scope)
+    XCTAssertEqual(presets["Template"], preset.payload)
+
+    for format in ["ndjson", "xlsx"] {
+      let source = directory.appendingPathComponent("input-" + format + ".jsonl")
+      let destination = directory.appendingPathComponent("rows." + format)
+      try writeDisplayedResultFile(
+        source, columns: ["data", "missing"],
+        rows: [["data": .string("中文\nline"), "missing": .null]])
+      let written = try await rpc.call("export_displayed_file", params: [
+        "source": .string(source.path), "destination": .string(destination.path),
+        "format": .string(format),
+      ])
+      XCTAssertEqual(written, .int(1))
+      let bytes = try Data(contentsOf: destination)
+      if format == "xlsx" {
+        XCTAssertEqual(bytes.prefix(2), Data([0x50, 0x4b]))
+      } else {
+        let row = try JSONDecoder().decode(WireValue.self, from: bytes)
+        XCTAssertEqual(row["data"], .string("中文\nline"))
+        XCTAssertEqual(row["missing"], .null)
+      }
+    }
+
+    let source = directory.appendingPathComponent("wire.jsonl")
+    let large = String(repeating: "x", count: 17 * 1024 * 1024)
+    try writeDisplayedResultFile(
+      source, columns: ["$type", "data"], rows: [["$type": .string("user field"), "data": .string(large)]])
+    let destination = directory.appendingPathComponent("large.ndjson")
+    let written = try await rpc.call("export_displayed_file", params: [
+      "source": .string(source.path), "destination": .string(destination.path),
+      "format": .string("ndjson"),
+    ])
+    XCTAssertEqual(written, .int(1))
+    let exported = try JSONSerialization.jsonObject(with: Data(contentsOf: destination)) as? [String: String]
+    XCTAssertEqual(exported?["$type"], "user field")
+    XCTAssertTrue(exported?["data"] == large)
+  }
 }

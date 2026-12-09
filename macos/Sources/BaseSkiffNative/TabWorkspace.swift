@@ -4,6 +4,7 @@ import SwiftUI
 struct TabWorkspace: View {
   @ObservedObject var store: WorkbenchStore
   @ObservedObject var tab: WorkTab
+  @State private var chart = false
   @State private var transfer = false
   @State private var inspecting = false
   @State private var inspectText = ""
@@ -11,6 +12,9 @@ struct TabWorkspace: View {
   @StateObject private var completions = ConsoleCompletion()
   @State private var runToken = 0
   @State private var explainNext = false
+  @State private var comparingData = false
+  @State private var showingRelatedRows = false
+  @State private var relatedOrigin: [String: WireValue] = [:]
   var body: some View {
     VStack(spacing: 0) {
       if tab.mode == "redis_modules" { RedisModulesWorkspace(store:store,tab:tab) } else if tab.mode == "sql_tools" { SQLToolsWorkspace(store:store,tab:tab) } else if tab.mode == "catalog" { CatalogWorkspace(store:store,tab:tab) } else if tab.mode == "redis_live" { RedisLiveWorkspace(store:store,tab:tab) } else if tab.mode == "redis_operations" {
@@ -49,7 +53,14 @@ struct TabWorkspace: View {
         }
       }
     }
+    .sheet(isPresented: $chart) { ResultChart(store: store, tab: tab) }
     .sheet(isPresented: $transfer) { TransferWorkspace(store: store, tab: tab) }
+    .sheet(isPresented: $comparingData) {
+      ExploreTools(store: store, connectionID: tab.connectionID, table: text(tab.object))
+    }
+    .sheet(isPresented: $showingRelatedRows) {
+      RelatedRows(store: store, connectionID: tab.connectionID, table: tab.object, row: relatedOrigin)
+    }
     .sheet(isPresented: $inspecting) {
       VStack(alignment: .leading, spacing: 12) {
         Text(store.t("记录详情", "Record details")).font(.title2)
@@ -119,6 +130,16 @@ struct TabWorkspace: View {
         if tab.canEdit {
           Button(store.t("撤销修改", "Revert changes")) { store.revert(tab) }.disabled(tab.pending == 0)
         }
+        if tab.mode == "table" && sqlKinds.contains(tab.kind) {
+          Button(store.t("数据对账…", "Data comparison…")) { comparingData = true }
+          Button(store.t("外键关联记录…", "Foreign-key related rows…")) {
+            if let selected = tab.selected, tab.originalRows.indices.contains(selected) {
+              relatedOrigin = tab.originalRows[selected]
+              showingRelatedRows = true
+            }
+          }.disabled(tab.selected == nil || tab.pending > 0 || tab.busy)
+        }
+        Button(store.t("当前结果图表…", "Displayed result chart…")) { chart = true }.disabled(tab.columns.isEmpty)
         Button(store.t("CSV 导入 / 导出…", "CSV import / export…")) { transfer = true }
         if tab.mode == "history" {
           Button(store.t("在 Console 中打开", "Open in Console")) {
@@ -277,6 +298,7 @@ struct TabWorkspace: View {
         Menu {
           Button(store.t("打开 SQL 文件…", "Open SQL file…")) { openSQL() }
           Button(store.t("保存 SQL 文件…", "Save SQL file…")) { saveSQL() }
+          Button(store.t("当前结果图表…", "Displayed result chart…")) { chart = true }.disabled(tab.columns.isEmpty)
           Button(store.t("导出结果…", "Export result…")) { transfer = true }
         } label: {
           Image(systemName: "ellipsis")

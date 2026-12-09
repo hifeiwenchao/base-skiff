@@ -43,7 +43,7 @@ datas += copy_metadata("psycopg-binary")
 
 # Only the native widget stack and SVG renderer belong in this application.
 # Derive exclusions from the installed Qt version to cover new optional modules.
-qt_modules = {"QtCore", "QtGui", "QtWidgets", "QtSvg", "QtSvgWidgets"}
+qt_modules = {"QtCharts", "QtCore", "QtGui", "QtWidgets", "QtSvg", "QtSvgWidgets"}
 excludes = [
     f"PySide6.{module.name}"
     for module in pkgutil.iter_modules(PySide6.__path__)

@@ -21,6 +21,7 @@ from .cancellation import CancellationToken, QueryCancelled  # noqa: F401 - publ
 from .catalog_service import CatalogServiceMixin
 from .credentials import LocalCredentials
 from .demo import create_playground
+from .explore_tools import ExploreToolsServiceMixin
 from .models import (
     DATABASE_TYPES,
     Connection,
@@ -32,6 +33,8 @@ from .models import (
 )
 from .redis_codec import json_safe
 from .redis_live_service import RedisLiveServiceMixin
+from .result_tools import ResultToolsMixin
+from .sql_favorites import SQLFavoritesMixin
 from .sql_session_service import SQLSessionServiceMixin
 from .sql_tools_service import SQLToolsServiceMixin
 
@@ -126,7 +129,7 @@ def default_data_dir() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "baseskiff"
 
 
-class DatabaseService(SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServiceMixin, SQLToolsServiceMixin):
+class DatabaseService(ExploreToolsServiceMixin, ResultToolsMixin, SQLFavoritesMixin, SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServiceMixin, SQLToolsServiceMixin):
     def __init__(self, data_dir=None):
         self.data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -144,6 +147,7 @@ class DatabaseService(SQLSessionServiceMixin, CatalogServiceMixin, RedisLiveServ
                     query TEXT NOT NULL, timestamp TEXT NOT NULL, elapsed_ms REAL NOT NULL,
                     affected INTEGER NOT NULL, success INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '',
                     database TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS transfer_presets (scope TEXT, name TEXT, payload TEXT NOT NULL, PRIMARY KEY(scope,name));
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS credentials (key TEXT PRIMARY KEY, value BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS sql_consoles (

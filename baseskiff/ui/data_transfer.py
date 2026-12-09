@@ -19,7 +19,7 @@ from baseskiff.ui.theme import STYLE
 
 
 class CsvOptionsDialog(QDialog):
-    def __init__(self, parent=None, language='zh', options=None):
+    def __init__(self, parent=None, language='zh', options=None, presets=None, save_name=False):
         super().__init__(parent)
         self.setStyleSheet(STYLE)
         self.language = language
@@ -37,6 +37,18 @@ class CsvOptionsDialog(QDialog):
         self.null_value = QLineEdit(options.null_value)
         self.null_value.setToolTip(self.t('与此文本完全相同的字段将转换为 NULL；空字符串可设为 NULL 标记。',
                                           'A field matching this text exactly is NULL. An empty marker treats empty fields as NULL.'))
+        self.presets = presets or {}
+        self.template = QComboBox()
+        self.template.addItem(self.t('自定义', 'Custom'), None)
+        for name in self.presets:
+            self.template.addItem(name, name)
+        self.template.currentIndexChanged.connect(self.apply_template)
+        if self.presets:
+            form.addRow(self.t('模板', 'Template'), self.template)
+        self.template_name = QLineEdit()
+        if save_name:
+            self.template_name.setPlaceholderText(self.t('可选，在本地保存格式', 'Optional, save this format locally'))
+            form.addRow(self.t('保存为模板', 'Save as template'), self.template_name)
         form.addRow(self.t('编码', 'Encoding'), self.encoding)
         form.addRow(self.t('分隔符', 'Delimiter'), self.delimiter)
         form.addRow(self.t('NULL 标记', 'NULL marker'), self.null_value)
@@ -53,6 +65,16 @@ class CsvOptionsDialog(QDialog):
 
     def t(self, zh, en):
         return zh if self.language == 'zh' else en
+
+    def apply_template(self):
+        preset = self.presets.get(self.template.currentData())
+        if preset:
+            self.encoding.setCurrentText(preset['encoding'])
+            delimiter = preset['delimiter']
+            if self.delimiter.findData(delimiter) < 0:
+                self.delimiter.addItem(delimiter, delimiter)
+            self.delimiter.setCurrentIndex(self.delimiter.findData(delimiter))
+            self.null_value.setText(preset['null_value'])
 
     def options(self):
         return CsvOptions(self.encoding.currentText(), self.delimiter.currentData(), self.null_value.text())
@@ -99,6 +121,9 @@ class CsvImportDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(host)
         outer.addWidget(scroll)
+        self.template_name = QLineEdit()
+        self.template_name.setPlaceholderText(self.t('可选，保存格式和列映射', 'Optional, save format and column mapping'))
+        outer.addWidget(self.template_name)
         self.error = QLabel()
         self.error.setObjectName("error")
         self.error.setWordWrap(True)

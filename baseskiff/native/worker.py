@@ -68,6 +68,9 @@ def response_frames(response):
             index += 1
 # Explicit allowlist: names are never resolved from untrusted input with getattr.
 SERVICE_METHODS = (
+    'table_data_diff', 'metadata_search', 'transfer_presets', 'save_transfer_preset',
+    'export_displayed', 'export_displayed_file', 'row_links', 'linked_rows',
+    'sql_favorites_list', 'sql_favorites_save', 'sql_favorites_delete', 'sql_favorites_run', 'sql_favorites_history',
     'redis_topology', 'redis_subscribe', 'redis_poll', 'redis_stop', 'redis_export_messages',
     'redis_publish', 'redis_stream',
     'sql_diagnose', 'sql_format', 'sql_refactor', 'sql_run_script', 'sql_result_page', 'sql_release_result',

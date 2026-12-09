@@ -12,3 +12,4 @@ pytest-qt>=4.4
 fakeredis>=2.26
 pyinstaller>=6.16
 sqlglot>=28,<29
+XlsxWriter>=3.2,<4

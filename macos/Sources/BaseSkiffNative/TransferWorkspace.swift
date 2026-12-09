@@ -1,6 +1,7 @@
 import AppKit
 import CoreFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CSVImportPreview: Equatable {
   let source: String
@@ -44,6 +45,71 @@ struct CSVImportPreview: Equatable {
   }
 }
 
+struct CSVTransferPreset {
+  let options: WireValue
+  let headers: [String]
+  private let columns: [String]
+
+  init(options: WireValue, headers: [String], mapping: [Int: String]) {
+    self.options = options
+    self.headers = headers
+    columns = headers.indices.map { mapping[$0] ?? "" }
+  }
+
+  init?(payload: WireValue) {
+    guard let encoding = payload["encoding"]?.string, let delimiter = payload["delimiter"]?.string,
+      let nullValue = payload["null_value"]?.string, let headers = payload["headers"]?.array,
+      let mapping = payload["mapping"]?.array, headers.count == mapping.count,
+      (headers + mapping).allSatisfy({ $0.string != nil })
+    else { return nil }
+    options = .object([
+      "encoding": .string(encoding), "delimiter": .string(delimiter), "null_value": .string(nullValue),
+    ])
+    self.headers = headers.compactMap(\.string)
+    columns = mapping.compactMap(\.string)
+  }
+
+  var payload: WireValue {
+    var result = fields(options)
+    result["headers"] = .array(headers.map(WireValue.string))
+    result["mapping"] = .array(columns.map(WireValue.string))
+    return .object(result)
+  }
+
+  func mapping(
+    for preview: CSVImportPreview, allowedColumns: Set<String>
+  ) -> [Int: String]? {
+    guard headers == preview.headers, options == preview.options else { return nil }
+    var used: Set<String> = []
+    return Dictionary(uniqueKeysWithValues: columns.enumerated().map { index, column in
+      (index, allowedColumns.contains(column) && used.insert(column).inserted ? column : "")
+    })
+  }
+}
+
+func writeDisplayedResultFile(
+  _ destination: URL, columns: [String], rows: [[String: WireValue]]
+) throws {
+  let fileManager = FileManager.default
+  guard fileManager.createFile(atPath: destination.path, contents: nil,
+                               attributes: [.posixPermissions: 0o600])
+  else { throw CocoaError(.fileWriteUnknown) }
+  let file = try FileHandle(forWritingTo: destination)
+  defer { try? file.close() }
+  let encoder = JSONEncoder()
+  let newline = Data([0x0A])
+  try file.write(contentsOf: encoder.encode(columns))
+  try file.write(contentsOf: newline)
+  for row in rows {
+    try file.write(contentsOf: encoder.encode(WireValue.userObject(row)))
+    try file.write(contentsOf: newline)
+  }
+}
+
+@MainActor func transferPresetScope(_ tab: WorkTab) -> [String: WireValue] {
+  tab.scope.merging(["table": .string(tab.mode == "console" ? "" : text(tab.object))]) { _, new in new }
+}
+
 private func csvFailure(_ message: String) -> NSError {
   NSError(domain: "BaseSkiff.CSV", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
@@ -72,6 +138,7 @@ func displayedCSVData(
   switch encoding {
   case "utf-8", "utf-8-sig": codec = .utf8
   case "utf-16": codec = .utf16
+  case "latin-1": codec = .isoLatin1
   case "gb18030":
     codec = String.Encoding(
       rawValue: CFStringConvertEncodingToNSStringEncoding(
@@ -122,6 +189,7 @@ struct TransferWorkspace: View {
   @Environment(\.dismiss) private var dismiss
   @State private var source = ""
   @State private var destination = ""
+  @State private var exportFormat = "csv"
   @State private var encoding = "utf-8-sig"
   @State private var delimiter = ","
   @State private var nullValue = "\\N"
@@ -129,6 +197,9 @@ struct TransferWorkspace: View {
   @State private var mapping: [Int: String] = [:]
   @State private var busy = false
   @State private var message = ""
+  @State private var presets: [String: WireValue] = [:]
+  @State private var selectedPreset = ""
+  @State private var presetName = ""
   var options: WireValue {
     .object([
       "encoding": .string(encoding), "delimiter": .string(delimiter),
@@ -136,37 +207,56 @@ struct TransferWorkspace: View {
     ])
   }
   private var validPreview: Bool { preview?.matches(source: source, options: options) == true }
+  private var canImport: Bool { sqlKinds.contains(tab.kind) && tab.mode == "table" && !tab.readOnly }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text(store.t("CSV 导入 / 导出", "CSV import / export")).font(.system(size: 22, weight: .semibold))
+      Text(store.t("导入 / 导出", "Import / export")).font(.system(size: 22, weight: .semibold))
       HStack {
         Picker(store.t("编码", "Encoding"), selection: $encoding) {
-          ForEach(["utf-8-sig", "utf-8", "gb18030", "utf-16"], id: \.self) { Text($0).tag($0) }
+          ForEach(["utf-8-sig", "utf-8", "gb18030", "utf-16", "latin-1"], id: \.self) { Text($0).tag($0) }
         }
         TextField(store.t("分隔符", "Delimiter"), text: $delimiter).frame(width: 60)
         TextField(store.t("NULL 标记", "NULL marker"), text: $nullValue)
       }.disabled(busy)
       GroupBox(store.t("导出", "Export")) {
         VStack(alignment: .leading, spacing: 10) {
+          Picker(store.t("格式", "Format"), selection: $exportFormat) {
+            Text("CSV").tag("csv")
+            Text("Excel (.xlsx)").tag("xlsx")
+            Text("NDJSON").tag("ndjson")
+          }
           HStack {
             TextField(store.t("目标文件", "Destination"), text: $destination)
             Button(store.t("选择…", "Choose…")) {
               let panel = NSSavePanel()
-              panel.nameFieldStringValue = "export.csv"
+              panel.nameFieldStringValue = "export." + exportFormat
+              if let type = UTType(filenameExtension: exportFormat) { panel.allowedContentTypes = [type] }
               if panel.runModal() == .OK { destination = panel.url?.path ?? "" }
             }
           }
           HStack {
-            Button(store.t("导出当前结果", "Export displayed rows")) { exportDisplayed() }.disabled(
-              destination.isEmpty)
+            Button(store.t("导出当前结果", "Export displayed rows")) {
+              Task { await exportDisplayed() }
+            }.disabled(destination.isEmpty || tab.columns.isEmpty)
             if sqlKinds.contains(tab.kind) {
               Button(store.t("后台导出全部", "Export all in background")) { Task { await exportAll() } }
-                .disabled(destination.isEmpty || tab.sqlSessionID != nil)
+                .disabled(destination.isEmpty || tab.sqlSessionID != nil || exportFormat != "csv")
             }
           }
         }.padding(8)
       }.disabled(busy)
-      if sqlKinds.contains(tab.kind) && tab.mode == "table" && !tab.readOnly {
+      GroupBox(store.t("CSV 模板", "CSV templates")) {
+        HStack {
+          Picker(store.t("载入", "Load"), selection: $selectedPreset) {
+            Text(store.t("选择模板", "Choose a template")).tag("")
+            ForEach(presets.keys.sorted(), id: \.self) { Text($0).tag($0) }
+          }
+          TextField(store.t("模板名称", "Template name"), text: $presetName)
+          Button(store.t("保存模板", "Save template")) { Task { await savePreset() } }
+            .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }.padding(8)
+      }.disabled(busy)
+      if canImport {
         GroupBox(store.t("事务导入", "Transactional import")) {
           VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -230,7 +320,9 @@ struct TransferWorkspace: View {
         HStack {
           ProgressView().controlSize(.small)
           Text(store.t("后台处理中…", "Working in background…"))
-          Button(store.t("中断", "Stop")) { Task { await store.cancel(tab) } }
+          if ["csv_preview", "export_csv", "import_csv"].contains(tab.operationName), tab.busy {
+            Button(store.t("中断", "Stop")) { Task { await store.cancel(tab) } }
+          }
         }
       }
       Text(message).font(.callout).foregroundStyle(Color.muted).textSelection(.enabled)
@@ -239,7 +331,14 @@ struct TransferWorkspace: View {
         Spacer()
         Button(store.t("关闭", "Close")) { dismiss() }.disabled(busy)
       }
-    }.padding(24).frame(width: 790, height: 690).textFieldStyle(.roundedBorder)
+    }.padding(24).frame(width: 790, height: 750).textFieldStyle(.roundedBorder)
+      .task { await loadPresets() }
+      .onChange(of: selectedPreset) { _, name in applyPresetOptions(name) }
+      .onChange(of: exportFormat) { old, new in
+        if destination.hasSuffix("." + old) {
+          destination = String(destination.dropLast(old.count)) + new
+        }
+      }
       .onChange(of: source) { _, _ in invalidatePreview() }
       .onChange(of: encoding) { _, _ in invalidatePreview() }
       .onChange(of: delimiter) { _, _ in invalidatePreview() }
@@ -272,17 +371,86 @@ struct TransferWorkspace: View {
             let target = tab.columns.contains(header) && used.insert(header).inserted ? header : ""
             return (index, target)
           })
+        applyPresetMapping(to: snapshot)
         preview = snapshot
       }
     } catch { store.report(error) }
   }
-  private func exportDisplayed() {
+  private func loadPresets() async {
+    do {
+      presets = fields(try await store.rpc.call("transfer_presets", params: transferPresetScope(tab)))
+    } catch { store.report(error) }
+  }
+  private func applyPresetOptions(_ name: String) {
+    guard let payload = presets[name], let preset = CSVTransferPreset(payload: payload) else { return }
+    let previous = options
+    encoding = text(preset.options["encoding"])
+    delimiter = text(preset.options["delimiter"])
+    nullValue = text(preset.options["null_value"])
+    presetName = name
+    if previous == options, let preview, validPreview {
+      applyPresetMapping(to: preview)
+    }
+  }
+  private func applyPresetMapping(to snapshot: CSVImportPreview) {
+    guard let payload = presets[selectedPreset], let preset = CSVTransferPreset(payload: payload) else {
+      return
+    }
+    if let saved = preset.mapping(for: snapshot, allowedColumns: Set(tab.columns)) {
+      mapping = saved
+    }
+  }
+  private func savePreset() async {
+    let name = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !busy, !name.isEmpty else { return }
+    let snapshot = validPreview ? preview : nil
+    let preset = CSVTransferPreset(
+      options: options, headers: snapshot?.headers ?? [], mapping: snapshot == nil ? [:] : mapping)
+    busy = true
+    defer { busy = false }
+    do {
+      _ = try await store.rpc.call("save_transfer_preset", params: transferPresetScope(tab).merging([
+        "name": .string(name), "preset": preset.payload,
+      ]) { _, new in new })
+      await loadPresets()
+      selectedPreset = name
+      message = store.t("模板已保存", "Template saved")
+    } catch { store.report(error) }
+  }
+  private func exportDisplayed() async {
+    guard !busy else { return }
+    if exportFormat != "csv" {
+      busy = true
+      defer { busy = false }
+      await exportDisplayedFile()
+      return
+    }
     do {
       let data = try displayedCSVData(
         columns: tab.columns, rows: tab.rows, encoding: encoding, delimiter: delimiter,
         nullValue: nullValue)
       try data.write(to: URL(fileURLWithPath: destination), options: .atomic)
       message = store.t("导出完成", "Export complete")
+    } catch { store.report(error) }
+  }
+  private func exportDisplayedFile() async {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let source = directory.appendingPathComponent("rows.jsonl")
+    let columns = tab.columns
+    let rows = tab.rows
+    defer { try? FileManager.default.removeItem(at: directory) }
+    do {
+      try FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+      try await Task.detached {
+        try writeDisplayedResultFile(source, columns: columns, rows: rows)
+      }.value
+      if await store.operation(tab, method: "export_displayed_file", params: [
+        "source": .string(source.path), "destination": .string(destination),
+        "format": .string(exportFormat),
+      ]) != nil {
+        message = store.t("导出完成", "Export complete")
+      }
     } catch { store.report(error) }
   }
   private func exportAll() async {

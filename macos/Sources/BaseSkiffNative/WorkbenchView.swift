@@ -28,7 +28,13 @@ struct WorkbenchView: View {
   @State private var help = false
   @State private var tasks = false
   @State private var newRedisKey = false
+  @State private var showingPalette = false
+  @State private var showingFavorites = false
+  @State private var pendingFavorites = false
+  @State private var initialFavorite: WireValue?
   @State private var redisTarget: TreeTarget?
+  @State private var exploration: TreeTarget?
+  @State private var exploring = false
   @State private var dragWidth: Double?
   @AppStorage("native.sidebarWidth") private var sidebarWidth = 240.0
   @AppStorage("native.fontSize") private var fontSize = 12.0
@@ -60,6 +66,27 @@ struct WorkbenchView: View {
     .sheet(isPresented: $connectionSheet) {
       ConnectionEditor(store: store, existing: editingConnection)
     }
+    .sheet(isPresented: $showingPalette, onDismiss: {
+      if pendingFavorites {
+        pendingFavorites = false
+        showingFavorites = true
+      }
+    }) {
+      CommandPalette(store: store) { favorite in
+        initialFavorite = favorite
+        pendingFavorites = true
+        showingPalette = false
+      }
+    }
+    .sheet(isPresented: $showingFavorites) { SQLFavorites(store: store, initial: initialFavorite) }
+    .sheet(isPresented: $exploring) {
+      if let target = exploration {
+        ExploreTools(
+          store: store, connectionID: text(target.connection["id"]),
+          table: target.action == "table" ? text(target.object) : "",
+          initialMode: target.action == "table" ? "diff" : "search")
+      }
+    }
     .sheet(isPresented: $newRedisKey) {
       if let target = redisTarget {
         RedisNewKey(
@@ -73,6 +100,9 @@ struct WorkbenchView: View {
     .onReceive(NotificationCenter.default.publisher(for: .newConnection)) { _ in
       editingConnection = nil
       connectionSheet = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .commandPalette)) { _ in
+      if !showingFavorites { showingPalette = true }
     }
     .alert(store.t("关于 BaseSkiff 原生版", "About BaseSkiff Native"), isPresented: $help) {
       Button("OK", role: .cancel) {}
@@ -153,6 +183,12 @@ struct WorkbenchView: View {
           if sqlKinds.contains(text(target.connection["kind"])) {
             Button(store.t("脚本、语言与迁移工具…","Scripts, language and migrations…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database,action:"sql_tools")) } }
             Button(store.t("对象、关系与结构对比…","Objects, relationships and schema comparison…")) { Task { await store.open(TreeTarget(connection:target.connection,database:target.database,action:"catalog")) } }
+            Button(target.action == "table"
+              ? store.t("数据对账…", "Data comparison…")
+              : store.t("元数据搜索…", "Metadata search…")) {
+              exploration = target
+              exploring = true
+            }
           }
           if target.action == "table" && sqlKinds.contains(text(target.connection["kind"])) {
             Button(store.t("打开结构", "Open structure")) {
@@ -181,6 +217,19 @@ struct WorkbenchView: View {
           ?? store.t("工作台", "Workspace")
       ).lineLimit(1).truncationMode(.middle).foregroundStyle(Color.muted)
       Spacer()
+      Button { showingPalette = true } label: {
+        Image(systemName: "magnifyingglass")
+      }.buttonStyle(.plain)
+        .help(store.t("命令面板（⌘K）", "Command palette (⌘K)"))
+        .accessibilityLabel(store.t("命令面板", "Command palette"))
+      Button {
+        initialFavorite = nil
+        showingFavorites = true
+      } label: {
+        Image(systemName: "star")
+      }.buttonStyle(.plain)
+        .help(store.t("SQL 收藏", "SQL favorites"))
+        .accessibilityLabel(store.t("SQL 收藏", "SQL favorites"))
       Menu {
         Picker(store.t("字号", "Font size"), selection: $fontSize) {
           ForEach(11...16, id: \.self) { Text("\($0)").tag(Double($0)) }

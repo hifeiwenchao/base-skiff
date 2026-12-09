@@ -21,3 +21,13 @@ def test_duplicate_mapping_cannot_accept(qtbot):
     dialog.accept()
     assert dialog.result() == 0
     assert 'duplicate' in dialog.error.text()
+
+
+def test_template_from_native_restores_custom_delimiter(qtbot):
+    options = CsvOptionsDialog(language='en', presets={'pipe': dict(
+        encoding='utf-16', delimiter='|', null_value='missing')})
+    qtbot.addWidget(options)
+    options.template.setCurrentIndex(1)
+    assert options.options().encoding == 'utf-16'
+    assert options.options().delimiter == '|'
+    assert options.options().null_value == 'missing'

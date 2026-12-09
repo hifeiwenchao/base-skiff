@@ -77,6 +77,7 @@ from baseskiff.ui.connection_type import ConnectionTypeDialog
 from baseskiff.ui.data_transfer import CsvImportDialog, CsvOptionsDialog
 from baseskiff.ui.dialogs import ConnectionDialog, RedisKeyDialog, RowDialog
 from baseskiff.ui.editor import QueryEditor, QueryHighlighter
+from baseskiff.ui.explore_tools import ExploreToolsDialog, RelatedRowsDialog
 from baseskiff.ui.feedback import FeedbackBar
 from baseskiff.ui.icons import icon
 from baseskiff.ui.query_plan import QueryPlanDialog
@@ -485,6 +486,8 @@ class MainWindow(QMainWindow):
         top_layout.addWidget(self.breadcrumb, 1)
         self.top_info = label('BASESKIFF  /  WORKSPACE', 'eyebrow')
         top_layout.addWidget(self.top_info)
+        self.command_palette_button = button('', 'search', self.show_command_palette, 'iconButton')
+        top_layout.addWidget(self.command_palette_button)
         top_layout.addSpacing(12)
         self.language_button = button('', 'globe', self.toggle_language, 'iconButton')
         top_layout.addWidget(self.language_button)
@@ -1111,12 +1114,25 @@ class MainWindow(QMainWindow):
 
     def _shortcuts(self):
         for shortcut, callback in [('Ctrl+Return', self.run_query), ('Meta+Return', self.run_query),
-                                   ('Shift+Return', self.run_query), ('Ctrl+k', self.side_search.setFocus),
-                                   ('Meta+k', self.side_search.setFocus), ('Ctrl+n', self.add_connection),
+                                   ('Shift+Return', self.run_query), ('Ctrl+k', self.show_command_palette),
+                                   ('Meta+k', self.show_command_palette), ('Ctrl+n', self.add_connection),
                                    ('Meta+n', self.add_connection), ('Ctrl+r', self.refresh_data),
                                    ('Meta+r', self.refresh_data)]:
             action = QShortcut(QKeySequence(shortcut), self)
             action.activated.connect(callback)
+
+    def show_command_palette(self):
+        from .command_palette import CommandPalette
+
+        palette = getattr(self, '_command_palette', None)
+        if palette is not None:
+            palette.raise_()
+            palette.search.setFocus()
+            return
+        palette = CommandPalette(self)
+        self._command_palette = palette
+        palette.finished.connect(lambda: setattr(self, '_command_palette', None))
+        palette.open()
 
     def submit(self, function, callback=None, error=None, *, error_details=None):
         if self._closed:
@@ -3071,6 +3087,7 @@ class MainWindow(QMainWindow):
         self.format_sql_button.setText(self.t('格式化', 'Format'))
         self.plan_button.setText(self.t('计划', 'Plan'))
         self.display_settings_button.setToolTip(self.t('显示设置', 'Display settings'))
+        self.command_palette_button.setToolTip(self.t('打开命令面板', 'Open command palette'))
         self.more_table_button.setToolTip(self.t('更多表格操作', 'More table actions'))
         self._decorate_pending_grid()
         self._update_table_tab_labels()
@@ -3717,6 +3734,10 @@ class MainWindow(QMainWindow):
                            lambda: self.open_sql_transaction(connection))
             menu.addAction(self.t('对象与模式工具…', 'Objects and schema tools…'),
                            lambda: self.open_sql_catalog(connection))
+            menu.addAction(self.t('元数据搜索…', 'Metadata search…'),
+                           lambda: self.open_explore_tools(connection, initial_mode='search'))
+            menu.addAction(self.t('数据对账…', 'Data comparison…'),
+                           lambda: self.open_explore_tools(connection, table if kind == 'table' else ''))
             menu.addAction(self.t('SQL 脚本与迁移…', 'SQL scripts and migrations…'),
                            lambda: self.open_sql_tools(connection))
         menu.addAction(icon('database'), self.t('打开连接', 'Open connection'), lambda: self.activate_connection(connection))
@@ -3783,6 +3804,11 @@ class MainWindow(QMainWindow):
     def open_redis_modules(self, connection, database=None):
         return self._track_tool_dialog(QtRedisModulesDialog(self.service, connection, database,
                                                             self, self.language, self.submit))
+
+    def open_explore_tools(self, connection, table='', initial_mode='diff'):
+        return self._track_tool_dialog(ExploreToolsDialog(
+            self.service, self.connections, connection.id, self, self.language,
+            table=table, initial_mode=initial_mode, submit=self.submit))
 
     def open_sql_catalog(self, connection):
         return self._track_tool_dialog(SqlCatalogDialog(self.service, connection.id, self,
@@ -4050,7 +4076,19 @@ class MainWindow(QMainWindow):
         if table is self.data_table:
             menu.addAction(icon('edit'), self.t('编辑记录', 'Edit record'), self.edit_selected_row).setEnabled(self.edit_row_button.isEnabled())
             menu.addAction(icon('trash'), self.t('删除记录', 'Delete record'), self.delete_selected_rows).setEnabled(self.delete_row_button.isEnabled())
+            if self.current_connection and self.current_connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
+                menu.addAction(self.t('外键关联记录…', 'Foreign-key related rows…'),
+                               lambda: self.open_related_rows(index.row())).setEnabled(not self._pending_grid_count())
         menu.exec(table.viewport().mapToGlobal(point))
+
+    def open_related_rows(self, row_index):
+        connection = self.current_connection
+        if (not connection or not self.current_table or self._pending_grid_count()
+                or not 0 <= row_index < len(self.current_result.rows)):
+            return
+        return self._track_tool_dialog(RelatedRowsDialog(
+            self.service, connection.id, self.current_table, dict(self.current_result.rows[row_index]),
+            self, self.language, submit=self.submit))
 
     def copy_text(self, text):
         from PySide6.QtWidgets import QApplication
@@ -4215,12 +4253,17 @@ class MainWindow(QMainWindow):
         self.submit(load, loaded, self.show_error)
 
     def show_export_menu(self, query=False):
-        if not self.current_connection or self.current_connection.kind not in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
-            self.export_data(query)
-            return
         menu = QMenu(self)
-        menu.addAction(self.t('当前显示数据 CSV…', 'Displayed data CSV…'), lambda: self.export_data(query))
-        menu.addAction(self.t('数据库全部结果 CSV…', 'All database results CSV…'), lambda: self.export_all_data(query, configure=True))
+        for label, fmt in [('CSV', 'csv'), ('Excel', 'xlsx'), ('NDJSON', 'ndjson')]:
+            menu.addAction(self.t(f'当前显示数据 {label}…', f'Displayed data {label}…'),
+                           lambda checked=False, fmt=fmt: self.export_data(query, fmt))
+        def chart():
+            from baseskiff.ui.result_chart import ResultChart
+            ResultChart(self._displayed_result(query), self).exec()
+        menu.addAction(self.t('当前结果图表…', 'Displayed result chart…'), chart)
+        if self.current_connection and self.current_connection.kind in {'SQLite', 'PostgreSQL', 'MySQL', 'Oracle'}:
+            menu.addAction(self.t('数据库全部结果 CSV…', 'All database results CSV…'),
+                           lambda: self.export_all_data(query, configure=True))
         source = self.query_export_button if query else self.export_button
         menu.exec(source.mapToGlobal(source.rect().bottomLeft()))
 
@@ -4234,11 +4277,21 @@ class MainWindow(QMainWindow):
             return
         options = {}
         if configure:
-            format_dialog = CsvOptionsDialog(self, self.language, CsvOptions(null_value=''))
+            scope = (*self._console_scope_for(connection), '' if query else self.current_table or '')
+            format_dialog = CsvOptionsDialog(self, self.language, CsvOptions(null_value=''),
+                                             self.service.transfer_presets(*scope), save_name=True)
             if format_dialog.exec() != format_dialog.DialogCode.Accepted:
                 return
             selected = format_dialog.options()
             options.update(encoding=selected.encoding, null_value=selected.null_value, delimiter=selected.delimiter)
+            name = format_dialog.template_name.text().strip()
+            if name:
+                try:
+                    prior = format_dialog.presets.get(name, {})
+                    self.service.save_transfer_preset(*scope, name, dict(prior, **options))
+                except ValueError as error:
+                    self.show_error(str(error))
+                    return
         if query:
             options['query'] = self.query_editor.current_statement()
         else:
@@ -4284,7 +4337,9 @@ class MainWindow(QMainWindow):
         source, _ = QFileDialog.getOpenFileName(self, self.t('导入 CSV', 'Import CSV'), '', 'CSV (*.csv);;All files (*)')
         if not source:
             return
-        format_dialog = CsvOptionsDialog(self, self.language)
+        scope = (*self._console_scope_for(state.connection), state.table)
+        presets = self.service.transfer_presets(*scope)
+        format_dialog = CsvOptionsDialog(self, self.language, presets=presets)
         if format_dialog.exec() != format_dialog.DialogCode.Accepted:
             return
         options = format_dialog.options()
@@ -4303,8 +4358,21 @@ class MainWindow(QMainWindow):
                 return
             headers, rows, columns, fingerprint = preview
             mapping_dialog = CsvImportDialog(headers, rows, columns, self, self.language)
+            preset = presets.get(format_dialog.template.currentData(), {})
+            if preset.get('headers') == headers:
+                for widget, mapped in zip(mapping_dialog.mapping_widgets, preset['mapping']):
+                    widget.setCurrentIndex(max(0, widget.findData(mapped)))
             if mapping_dialog.exec() != mapping_dialog.DialogCode.Accepted:
                 return
+            name = mapping_dialog.template_name.text().strip()
+            if name:
+                try:
+                    self.service.save_transfer_preset(*scope, name, dict(
+                        encoding=options.encoding, delimiter=options.delimiter, null_value=options.null_value,
+                        headers=headers, mapping=[widget.currentData() or '' for widget in mapping_dialog.mapping_widgets]))
+                except ValueError as error:
+                    self.show_error(str(error))
+                    return
             token = CancellationToken()
             progress = QProgressDialog(self.t('准备导入…', 'Preparing import…'), self.t('取消', 'Cancel'), 0, 0, self)
             progress.setWindowTitle(self.t('导入 CSV', 'Import CSV'))
@@ -4337,7 +4405,7 @@ class MainWindow(QMainWindow):
             progress.show()
         self.submit(prepare, prepared, self.show_error)
 
-    def export_data(self, query=False):
+    def _displayed_result(self, query=False):
         # QPushButton.clicked passes a bool; the explicit query button uses True.
         result = self.query_result if query is True else self.current_result
         if query is not True and self.current_connection and self.current_connection.kind == 'Redis' and self._redis_snapshot:
@@ -4353,13 +4421,22 @@ class MainWindow(QMainWindow):
                 result = QueryResult(columns=['member', 'score'], rows=[{'member': member, 'score': score} for member, score in snapshot.value.items()])
             elif snapshot.kind == 'stream':
                 result = QueryResult(columns=['id', 'fields'], rows=[{'id': entry, 'fields': fields} for entry, fields in snapshot.value])
+        return result
+
+    def export_data(self, query=False, fmt='csv'):
+        result = self._displayed_result(query)
         if not result.columns:
             self.show_error(self.t('没有可导出的结果。', 'There are no results to export.'))
             return
         filename = 'redis-value' if isinstance(self.current_table, bytes) else self.current_table or 'query'
         filename = filename.replace('\x00', '_')
-        path, _ = QFileDialog.getSaveFileName(self, self.t('导出当前结果', 'Export current results'), f'{filename}.csv', 'CSV (*.csv)')
+        path, _ = QFileDialog.getSaveFileName(self, self.t('导出当前结果', 'Export current results'), f'{filename}.{fmt}', f'{fmt.upper()} (*.{fmt})')
         if not path:
+            return
+        if fmt != 'csv':
+            self.submit(partial(self.service.export_displayed, path, fmt, result.columns, list(result.rows)),
+                        lambda count: self.footer_detail.setText(self.t(f'已导出 {count} 行', f'Exported {count} rows')),
+                        self.show_error)
             return
         try:
             with open(path, 'w', newline='', encoding='utf-8-sig') as stream:

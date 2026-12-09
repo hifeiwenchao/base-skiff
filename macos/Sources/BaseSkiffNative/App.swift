@@ -28,6 +28,9 @@ import SwiftUI
           }.keyboardShortcut("n")
         }
         CommandGroup(after: .windowArrangement) {
+          Button(store.t("命令面板…", "Command palette…")) {
+            NotificationCenter.default.post(name: .commandPalette, object: nil)
+          }.keyboardShortcut("k")
           Button(store.t("关闭标签页", "Close tab")) { if let tab = store.current { store.close(tab) } }
             .keyboardShortcut("w")
         }
@@ -88,6 +91,7 @@ import SwiftUI
 
 extension Notification.Name {
   static let newConnection = Notification.Name("BaseSkiff.newConnection")
+  static let commandPalette = Notification.Name("BaseSkiff.commandPalette")
 }
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   weak var store: WorkbenchStore?
@@ -111,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
   @MainActor func confirmPending() -> Bool {
     if let store,
-      store.tabs.contains(where: {
+      store.activeFavoriteRuns > 0 || store.tabs.contains(where: {
         $0.busy
           && ![
             "fetch_rows", "read_redis_key", "continue_redis_value", "list_history", "get_schema",
