@@ -84,7 +84,10 @@ def test_cancel_token_belongs_to_console(qtbot, tmp_path, monkeypatch):
 
 
 def test_restart_restores_order_filters_and_loads_only_active_tab(qtbot, tmp_path):
+    from pathlib import Path
+
     window = ready_window(qtbot, tmp_path)
+    assert Path(window.settings.fileName()).is_relative_to(tmp_path)
     window.open_table('orders')
     qtbot.waitUntil(lambda: not window.busy)
     state = window._active_workspace

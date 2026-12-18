@@ -251,7 +251,8 @@ class MainWindow(QMainWindow):
     def __init__(self, service=None, language=None):
         super().__init__()
         self.service = service or DatabaseService()
-        self.settings = QSettings('BaseSkiff', 'BaseSkiff-Smoke' if getattr(service, 'ephemeral', False) else 'BaseSkiff')
+        app_name = 'BaseSkiff-Smoke' if getattr(service, 'ephemeral', False) else 'BaseSkiff'
+        self.settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope, 'BaseSkiff', app_name)
         self.language = language or str(self.settings.value('language', 'zh'))
         density = str(self.settings.value('display_density', 'compact'))
         self.display_density = density if density in {'compact', 'comfortable'} else 'compact'
