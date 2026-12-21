@@ -1,5 +1,6 @@
 """External reports must be opt-in, content-free and safe to retry."""
 import json
+import os
 import sqlite3
 import time
 import uuid
@@ -104,6 +105,8 @@ def test_crashes_are_independent_persisted_sanitized_and_replayed(clients, tmp_p
     app.close()
     assert requests.empty()
     assert secret.encode() not in (tmp_path / 'telemetry.sqlite').read_bytes()
+    if os.name != 'nt':
+        assert app.store.path.stat().st_mode & 0o777 == 0o600
     second = create()
     second.start()
     endpoint, body = requests.get(timeout=2)

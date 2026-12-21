@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from contextlib import contextmanager
 
 import fakeredis
@@ -107,7 +108,8 @@ def test_stop_preserves_messages_and_export_retains_binary_bytes(sessions, tmp_p
     rows = [json.loads(line) for line in destination.read_text().splitlines()]
     assert base64.b64decode(rows[1]['channel_base64']) == b'channel:\xff'
     assert base64.b64decode(rows[1]['data_base64']) == b'value:\xfe'
-    assert destination.stat().st_mode & 0o777 == 0o600
+    if os.name != 'nt':
+        assert destination.stat().st_mode & 0o777 == 0o600
     assert len(registry.poll(subscribed['session_id'])['messages']) == 1
 
 

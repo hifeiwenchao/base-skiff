@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from decimal import Decimal
 
@@ -117,9 +118,12 @@ def test_cache_private_permissions_and_capacity_eviction():
     runner = ScriptRunner(service, max_runs=1)
     try:
         first = runner.run(service.connection.id, 'SELECT 1')
-        entry = runner._runs[first['script_id']]
-        assert stat.S_IMODE(entry['paths'][0].stat().st_mode) == 0o600
+        path = runner._runs[first['script_id']]['paths'][0]
+        assert path.is_file()
+        if os.name != 'nt':
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
         runner.run(service.connection.id, 'SELECT 2')
+        assert not path.exists()
         with pytest.raises(KeyError):
             runner.result_page(first['script_id'], 0)
     finally:

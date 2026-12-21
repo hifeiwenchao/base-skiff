@@ -1,6 +1,7 @@
 """Headless Redis operations, using real redis-py WATCH semantics in fakeredis."""
 import base64
 import json
+import os
 from contextlib import contextmanager
 
 import fakeredis
@@ -84,7 +85,8 @@ def test_delete_backup_and_binary_export(backend, tmp_path):
     assert exported['exported_count'] == 1
     lines = [json.loads(line) for line in destination.read_text().splitlines()]
     assert base64.b64decode(lines[1]['key_base64']) == b'key:\xff'
-    assert destination.stat().st_mode & 0o777 == 0o600
+    if os.name != 'nt':
+        assert destination.stat().st_mode & 0o777 == 0o600
     preview = ops.preview(adapter, plans, [b'key:\xff'], 'delete', {'backup': True}, scope='db0')
     applied = ops.apply(adapter, plans, preview['plan_id'], scope='db0')
     assert applied['undo_available'] and not client.exists(b'key:\xff')
