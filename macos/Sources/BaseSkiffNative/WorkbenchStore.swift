@@ -152,6 +152,11 @@ struct TreeTarget {
   var activeFavoriteRuns = 0
   @Published var connected = false
   @Published private(set) var connecting = false
+  @Published private(set) var telemetryAvailable = false
+  @Published private(set) var feedbackAvailable = false
+  @Published var showingPrivacy = false
+  @Published var showingFeedback = false
+  private var didLaunch = false
   @Published var language = UserDefaults.standard.string(forKey: "native.language") ?? "zh"
   @Published var sidebarSearch = ""
   var targets: [String: TreeTarget] = [:]
@@ -192,14 +197,29 @@ struct TreeTarget {
     defer { connecting = false }
     do {
       try rpc.start()
-      _ = try await rpc.hello()
+      let hello = try await rpc.hello()
       try await reloadConnections()
       connected = true
       restoreRedisSearches()
       await restoreSession()
+      let launch = !didLaunch
+      didLaunch = true
+      let methods = Set(values(hello["methods"]).compactMap(\.string))
+      let args = ProcessInfo.processInfo.arguments
+      guard connected, !args.contains("--smoke-test"), !args.contains("--screenshot") else { return }
+      feedbackAvailable = methods.isSuperset(of: ["feedback_preview", "feedback_prepare", "feedback_submit"])
+      if methods.isSuperset(of: ["telemetry_start", "telemetry_settings", "telemetry_configure"]) {
+        let response = try? await rpc.call(
+          "telemetry_start", params: ["launch": .bool(launch)], timeout: 2)
+        NativeFaults.configure(response)
+        telemetryAvailable = connected
+      }
     } catch { report(error) }
   }
   private func workerLost(_ failure: Error) {
+    if telemetryAvailable { NativeFaults.recordWorkerLoss() }
+    telemetryAvailable = false
+    feedbackAvailable = false
     connected = false
     let message = failure.localizedDescription
     for tab in tabs {

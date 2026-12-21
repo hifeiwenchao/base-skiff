@@ -13,6 +13,15 @@ Every successful response has `version`, `id`, and `result` (which may be null).
 
 Call `hello` with empty params first. Its result contains `version:1`, `application:"BaseSkiff"`, `methods`, `max_message_bytes:16777216`, and diagnostic `qt_loaded:false`. The methods list is authoritative for feature availability. Version mismatch is an error.
 
+## Privacy and feedback
+
+Check `hello.methods` before using these optional calls. The worker shares the Qt application's consent and bounded crash queue in the selected data directory.
+
+- `telemetry_start(launch)` activates desktop diagnostics after the first successful connection. Pass `true` once per application launch and `false` after reconnecting. Automation, standalone workers and handshakes skip launch counting.
+- `telemetry_settings()` and `telemetry_configure(startup, crashes)` read and save two independent booleans. These calls and `telemetry_start` return the current choices and, when available, a local `marker` path prefix for opt-in diagnostics. The native handler creates an empty file with suffix `.exception` or `.worker`. Only the event ID, version, time and predefined fault category enter the crash report.
+- `feedback_preview(path)` prepares a local thumbnail and file digest. On explicit submission, `feedback_prepare(request_id, category, content, email, screenshots, confirmed)` validates the draft and uploads confirmed screenshots. Each selection contains the local `path` and preview `digest`. A text-only draft uses an empty array. The worker returns a `submission` object containing just the fields needed for the final request.
+- `feedback_submit(submission)` returns a `feedback_id` on success. Retain the prepared object in memory across uncertain outcomes and resend it unchanged. An application-level failure returns a safe `error` code, localized `zh` and `en` messages, `locked` for immutable submissions and a `retry_after` delay in seconds. A conflict requires a new user-initiated draft. Both steps support cancellation.
+
 ## Values
 
 Dataclass results are ordinary JSON objects using their field names. Lists and ordinary string-key dictionaries remain arrays and objects. Binary and exact values use tags:

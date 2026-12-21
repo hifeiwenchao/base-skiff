@@ -6,6 +6,7 @@ import importlib
 import os
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -16,25 +17,35 @@ def main():
     parser.add_argument('--language', choices=['zh', 'en'])
     parser.add_argument('--data-dir', type=Path, help='Use an alternative local application data directory.')
     args = parser.parse_args()
-    if args.smoke_test or args.screenshot:
+    automated = bool(args.smoke_test or args.screenshot)
+    if automated:
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     from PySide6.QtCore import QThreadPool, QTimer
     from PySide6.QtWidgets import QApplication
 
-    from baseskiff.service import DatabaseService
+    from baseskiff import __version__
+    from baseskiff.service import DatabaseService, default_data_dir
+    from baseskiff.telemetry import Telemetry
     from baseskiff.ui.window import MainWindow
     application = QApplication.instance() or QApplication(sys.argv[:1])
     application.setStyle('Fusion')
     application.setApplicationName('BaseSkiff')
-    application.setApplicationVersion('0.1.0')
+    application.setApplicationVersion(__version__)
     application.setOrganizationName('BaseSkiff')
-    temporary = tempfile.TemporaryDirectory(prefix='baseskiff-smoke-') if args.smoke_test or args.screenshot else None
-    try:
-        service = DatabaseService(args.data_dir or (temporary.name if temporary else None))
-        service.ephemeral = bool(args.smoke_test or args.screenshot)
-        window = MainWindow(service, language=args.language)
+    with ExitStack() as resources:
+        telemetry = None
+        if automated:
+            temporary = resources.enter_context(tempfile.TemporaryDirectory(prefix='baseskiff-smoke-'))
+            data_dir = args.data_dir or Path(temporary)
+        else:
+            data_dir = args.data_dir or default_data_dir()
+            telemetry = Telemetry(data_dir)
+            resources.enter_context(telemetry.monitor())
+        service = DatabaseService(data_dir)
+        service.ephemeral = automated
+        window = MainWindow(service, language=args.language, telemetry=telemetry)
         window.show()
-        if args.smoke_test or args.screenshot:
+        if automated:
             status = {'code': 1}
             def verify():
                 if window.data_table.rowCount() and not window.busy:
@@ -65,7 +76,7 @@ def main():
                             if codec.raw_bytes(packed) != packed:
                                 raise RuntimeError('Redis raw bytes did not preserve the binary payload')
                             from baseskiff.models import Connection
-                            credential_dir = Path(temporary.name) / 'credential-check'
+                            credential_dir = Path(temporary) / 'credential-check'
                             credential_service = DatabaseService(credential_dir)
                             candidate = Connection('Local credential check', kind='MySQL',
                                                    password='smoke-database-secret',
@@ -106,10 +117,8 @@ def main():
             application.exec()
             QThreadPool.globalInstance().waitForDone(15000)
             return status['code']
+        QTimer.singleShot(0, lambda: QThreadPool.globalInstance().start(telemetry.start))
         return application.exec()
-    finally:
-        if temporary:
-            temporary.cleanup()
 
 
 if __name__ == '__main__':

@@ -67,6 +67,7 @@ from PySide6.QtWidgets import (
 from baseskiff.adapters import MAX_REDIS_KEYS, REDIS_KEY_SEARCH_MODES
 from baseskiff.cancellation import CancellationToken
 from baseskiff.data_transfer import CsvOptions, preview_csv
+from baseskiff.feedback import FeedbackClient
 from baseskiff.i18n import Translator
 from baseskiff.models import DATABASE_COLORS, ColumnInfo, Connection, QueryResult, RedisKeyPage
 from baseskiff.redis_codec import json_safe, safe_text
@@ -79,6 +80,7 @@ from baseskiff.ui.editor import QueryEditor, QueryHighlighter
 from baseskiff.ui.explore_tools import ExploreToolsDialog, RelatedRowsDialog
 from baseskiff.ui.feedback import FeedbackBar
 from baseskiff.ui.icons import icon
+from baseskiff.ui.privacy import PrivacyDialog
 from baseskiff.ui.query_plan import QueryPlanDialog
 from baseskiff.ui.redis_live import RedisLiveDialog
 from baseskiff.ui.redis_modules import QtRedisModulesDialog
@@ -100,6 +102,7 @@ from baseskiff.ui.sql_tools import SqlToolsDialog
 from baseskiff.ui.sql_transactions import SqlTransactionDialog
 from baseskiff.ui.task_panel import TaskPanel
 from baseskiff.ui.theme import STYLE
+from baseskiff.ui.user_feedback import FeedbackDialog
 from baseskiff.ui.workers import Worker
 from baseskiff.ui.workspace_tabs import WorkspaceTab
 
@@ -248,9 +251,11 @@ class StatusDelegate(QStyledItemDelegate):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, service=None, language=None):
+    def __init__(self, service=None, language=None, *, telemetry=None):
         super().__init__()
         self.service = service or DatabaseService()
+        self.telemetry = telemetry
+        self.feedback_client = FeedbackClient()
         app_name = 'BaseSkiff-Smoke' if getattr(service, 'ephemeral', False) else 'BaseSkiff'
         self.settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope, 'BaseSkiff', app_name)
         self.language = language or str(self.settings.value('language', 'zh'))
@@ -566,7 +571,22 @@ class MainWindow(QMainWindow):
             action.setCheckable(True)
             action.setChecked(self.display_font_size == points)
             action.triggered.connect(lambda _checked=False,points=points:self.set_display_preferences(self.display_density,points))
+        if not getattr(self.service, 'ephemeral', False):
+            menu.addSeparator()
+            menu.addAction(self.t('意见反馈…', 'Send feedback…'), self.show_feedback)
+        if self.telemetry is not None:
+            menu.addAction(self.t('隐私与诊断…', 'Privacy and diagnostics…'), self.show_privacy)
         menu.exec(self.display_settings_button.mapToGlobal(self.display_settings_button.rect().bottomLeft()))
+
+    def show_privacy(self):
+        dialog = PrivacyDialog(self, self.telemetry)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def show_feedback(self):
+        dialog = FeedbackDialog(self, self.feedback_client)
+        dialog.exec()
+        dialog.deleteLater()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -609,7 +629,7 @@ class MainWindow(QMainWindow):
             action = menu.addAction(title, widget.click)
             action.setEnabled(widget.isEnabled())
         menu.addSeparator()
-        menu.addAction(self.t('显示设置…','Display settings…'),self.show_display_menu)
+        menu.addAction(self.t('设置…','Settings…'),self.show_display_menu)
         menu.exec(self.more_table_button.mapToGlobal(self.more_table_button.rect().bottomLeft()))
 
     def pending_change_rows(self):
@@ -1166,6 +1186,8 @@ class MainWindow(QMainWindow):
                 self.footer_status.setText(self.t('工作空间已就绪', 'Workspace ready'))
         if error_details is not None:
             worker.signals.error_details.connect(error_details)
+        if self.telemetry is not None:
+            worker.signals.error_details.connect(self.telemetry.unexpected)
         worker.signals.result.connect(result)
         worker.signals.error.connect(failed)
         worker.signals.finished.connect(finished)
@@ -3084,7 +3106,7 @@ class MainWindow(QMainWindow):
         self.run_current_button.setText(self.t('当前语句', 'Run current'))
         self.format_sql_button.setText(self.t('格式化', 'Format'))
         self.plan_button.setText(self.t('计划', 'Plan'))
-        self.display_settings_button.setToolTip(self.t('显示设置', 'Display settings'))
+        self.display_settings_button.setToolTip(self.t('设置', 'Settings'))
         self.command_palette_button.setToolTip(self.t('打开命令面板', 'Open command palette'))
         self.more_table_button.setToolTip(self.t('更多表格操作', 'More table actions'))
         self._decorate_pending_grid()

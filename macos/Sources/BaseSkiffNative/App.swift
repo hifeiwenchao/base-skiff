@@ -22,6 +22,16 @@ import SwiftUI
         }
     }.defaultSize(width: 1440, height: 900)
       .commands {
+        CommandGroup(after: .help) {
+          Button(store.t("意见反馈…", "Send feedback…")) {
+            store.showingFeedback = true
+          }.disabled(!store.feedbackAvailable)
+        }
+        CommandGroup(replacing: .appSettings) {
+          Button(store.t("隐私与诊断…", "Privacy and diagnostics…")) {
+            store.showingPrivacy = true
+          }.keyboardShortcut(",").disabled(!store.telemetryAvailable)
+        }
         CommandGroup(replacing: .newItem) {
           Button(store.t("新建连接…", "New connection…")) {
             NotificationCenter.default.post(name: .newConnection, object: nil)

@@ -66,6 +66,8 @@ struct WorkbenchView: View {
     .sheet(isPresented: $connectionSheet) {
       ConnectionEditor(store: store, existing: editingConnection)
     }
+    .sheet(isPresented: $store.showingPrivacy) { PrivacyView(store: store) }
+    .sheet(isPresented: $store.showingFeedback) { FeedbackView(store: store) }
     .sheet(isPresented: $showingPalette, onDismiss: {
       if pendingFavorites {
         pendingFavorites = false
@@ -238,9 +240,17 @@ struct WorkbenchView: View {
           Text(store.t("紧凑", "Compact")).tag("compact")
           Text(store.t("舒适", "Comfortable")).tag("comfortable")
         }
+        if store.feedbackAvailable || store.telemetryAvailable { Divider() }
+        if store.feedbackAvailable {
+          Button(store.t("意见反馈…", "Send feedback…")) { store.showingFeedback = true }
+        }
+        if store.telemetryAvailable {
+          Button(store.t("隐私与诊断…", "Privacy and diagnostics…")) { store.showingPrivacy = true }
+        }
       } label: {
-        Image(systemName: "textformat.size")
-      }
+        Image(systemName: "gearshape")
+      }.help(store.t("设置", "Settings"))
+        .accessibilityLabel(store.t("设置", "Settings"))
       Button(store.language == "zh" ? "EN" : "中文") { store.toggleLanguage() }.buttonStyle(.plain)
       Button {
         help = true

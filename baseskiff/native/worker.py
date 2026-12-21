@@ -17,6 +17,7 @@ from pathlib import Path
 from .. import redis_codec, sql_editor
 from ..cancellation import CancellationToken, QueryCancelled
 from ..data_transfer import CsvOptions, preview_csv
+from ..feedback import FeedbackClient
 from ..models import (
     ColumnInfo,
     Connection,
@@ -28,6 +29,7 @@ from ..models import (
 )
 from ..service import DatabaseService
 from ..sql_structure import ConstraintInfo, StructureDraft
+from ..telemetry import Telemetry
 from ..typed_json import decode, encode
 
 VERSION = 1
@@ -100,8 +102,17 @@ class Worker:
     def __init__(self, data_dir=None, *, max_workers=4, max_pending=32, max_handles=256,
                  handle_ttl=1800):
         self.service = DatabaseService(data_dir)
+        self.telemetry = Telemetry(self.service.data_dir)
+        self.feedback = FeedbackClient()
+        self._desktop_connected = False
         self.registry = {name: getattr(self.service, name) for name in SERVICE_METHODS}
         self.registry.update({
+            'telemetry_settings': self.telemetry_settings,
+            'telemetry_configure': self.telemetry_configure,
+            'telemetry_start': self.telemetry_start,
+            'feedback_preview': self.feedback.preview,
+            'feedback_prepare': self.feedback.prepare,
+            'feedback_submit': self.feedback.submit,
             'preview_value': redis_codec.preview_value,
             'encode_preview_value': redis_codec.encode_preview_value,
             'preview_csv': preview_csv,
@@ -131,6 +142,19 @@ class Worker:
                 'max_message_bytes': MAX_MESSAGE_BYTES,
                 'chunked_responses': True, 'max_response_bytes': MAX_RESPONSE_BYTES,
                 'qt_loaded': any(name.startswith(('PySide', 'PyQt')) for name in sys.modules)}
+
+    def telemetry_start(self, launch):
+        if type(launch) is not bool:
+            raise ValueError('launch must be a boolean.')
+        self._desktop_connected = True
+        self.telemetry.start(launch=launch)
+        return self.telemetry_settings()
+
+    def telemetry_settings(self):
+        return self.telemetry.settings(native=True)
+
+    def telemetry_configure(self, startup, crashes):
+        return self.telemetry.configure(startup, crashes, native=True)
 
     @staticmethod
     def plan_nodes(result):
@@ -326,6 +350,8 @@ class Worker:
                     result = self.call(method, decode(params), token, progress)
                     response = {'version': VERSION, 'id': identifier, 'result': result}
                 except Exception as exception:
+                    if self._desktop_connected and not method.startswith(('telemetry_', 'feedback_')):
+                        self.telemetry.unexpected(exception)
                     response = self._error(identifier, exception)
                     if method in {'execute', 'explain'} and isinstance(params.get('query'), str):
                         from ..sql_diagnostics import structured_sql_error
@@ -347,6 +373,7 @@ class Worker:
             pass  # Driver cancellation races with natural completion.
 
     def close(self):
+        self.telemetry.close()
         self._executor.shutdown(wait=True)
         if hasattr(self.service, '_script_runner'):
             self.service._script_runner.close_all()
