@@ -29,10 +29,11 @@ def test_uncaught_exceptions_chain_previous_hooks_and_fatal_waits_for_relaunch(t
     monkeypatch.setattr(threading, 'excepthook', lambda args: previous.append(args.exc_value))
     before = sys.excepthook, threading.excepthook
     client = telemetry.Telemetry(tmp_path)
-    client.configure(False, True)
+    client.configure(crashes=True)
     with pytest.raises(ValueError, match='secret'):
         with client.monitor():
             client.start()
+            assert reports.get(timeout=2)[0] == 'report'
             sys.excepthook(KeyError, KeyError('secret SQL'), None)
             thread = threading.Thread(target=lambda: 1 / 0)
             thread.start()
@@ -46,14 +47,15 @@ def test_uncaught_exceptions_chain_previous_hooks_and_fatal_waits_for_relaunch(t
     assert reports.empty()
     reopened = telemetry.Telemetry(tmp_path)
     reopened.start()
+    assert reports.get(timeout=2)[0] == 'report'
     assert reports.get(timeout=2)[1]['level'] == 'fatal'
     reopened.close()
 
 
 @pytest.mark.parametrize('language', ['zh', 'en'])
-def test_qt_settings_are_opt_in_cancelable_and_shared(qtbot, tmp_path, reports, language):
+def test_qt_settings_control_only_crashes_and_are_cancelable_and_shared(qtbot, tmp_path, reports, language):
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QCheckBox
 
     from baseskiff.ui.privacy import PrivacyDialog
     from baseskiff.ui.window import MainWindow
@@ -64,6 +66,7 @@ def test_qt_settings_are_opt_in_cancelable_and_shared(qtbot, tmp_path, reports, 
     window.show()
     qtbot.waitUntil(lambda: not window.busy)
     client.start()
+    assert reports.get(timeout=2)[0] == 'report'
     shown = []
 
     def choose_privacy():
@@ -77,7 +80,8 @@ def test_qt_settings_are_opt_in_cancelable_and_shared(qtbot, tmp_path, reports, 
         dialog = QApplication.activeModalWidget()
         shown.append(dialog.windowTitle())
         try:
-            assert not dialog.startup.isChecked() and not dialog.crashes.isChecked()
+            assert dialog.findChildren(QCheckBox) == [dialog.crashes]
+            assert not dialog.crashes.isChecked()
             dialog.crashes.click()
             dialog.accept()
         finally:
@@ -85,12 +89,48 @@ def test_qt_settings_are_opt_in_cancelable_and_shared(qtbot, tmp_path, reports, 
 
     QTimer.singleShot(0, choose_privacy)
     window.display_settings_button.click()
-    assert shown and client.settings() == {'startup': False, 'crashes': True}
+    assert shown and client.settings() == {'crashes': True}
     second = PrivacyDialog(window, telemetry.Telemetry(tmp_path))
-    assert not second.startup.isChecked() and second.crashes.isChecked()
-    second.startup.click()
+    assert second.crashes.isChecked()
+    second.crashes.click()
     second.reject()
-    assert not client.settings()['startup']
+    assert client.settings()['crashes']
+    assert reports.empty()
+    window.close()
+    client.close()
+
+
+@pytest.mark.parametrize(('language', 'allow'), [('zh', True), ('en', False)])
+def test_qt_startup_prompt_runs_on_ui_thread_and_applies_choice(
+        qtbot, tmp_path, reports, language, allow):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from baseskiff.ui.window import MainWindow
+
+    previous = telemetry.Telemetry(tmp_path)
+    previous.exception(ValueError('private data'), fatal=True)
+    previous.close()
+    client = telemetry.Telemetry(tmp_path)
+    window = MainWindow(DatabaseService(tmp_path), language=language, telemetry=client)
+    qtbot.addWidget(window)
+    window.show()
+    window.start_telemetry()
+    qtbot.waitUntil(lambda: isinstance(QApplication.activeModalWidget(), QMessageBox))
+    question = QApplication.activeModalWidget()
+    assert question.thread() == window.thread()
+    assert 'private data' not in question.informativeText()
+    assert '30' in question.informativeText()
+    assert reports.get(timeout=2)[0] == 'report'
+    assert reports.empty()
+    role = QMessageBox.ButtonRole.AcceptRole if allow else QMessageBox.ButtonRole.RejectRole
+    next(button for button in question.buttons() if question.buttonRole(button) == role).click()
+    assert client.settings()['crashes'] is allow
+    if allow:
+        assert reports.get(timeout=2)[1]['exception']['type'] == 'ValueError'
+    else:
+        state = client.store.consent()
+        assert state.declined_at is not None
+        assert client.store.pending(state) == []
     assert reports.empty()
     window.close()
     client.close()
@@ -98,8 +138,9 @@ def test_qt_settings_are_opt_in_cancelable_and_shared(qtbot, tmp_path, reports, 
 
 def test_query_errors_are_local_and_programming_failures_have_only_internal_frames(tmp_path, reports):
     client = telemetry.Telemetry(tmp_path)
-    client.configure(False, True)
+    client.configure(crashes=True)
     client.start()
+    assert reports.get(timeout=2)[0] == 'report'
     service = DatabaseService(tmp_path)
     connection = service.list_connections()[0]
     try:
@@ -123,8 +164,7 @@ def test_native_worker_never_counts_health_checks_or_reconnection(tmp_path, repo
     worker = Worker(tmp_path)
     try:
         assert 'telemetry_start' in worker.hello()['methods']
-        assert worker.call('telemetry_settings', {}) == {'startup': False, 'crashes': False}
-        worker.call('telemetry_configure', {'startup': True, 'crashes': False})
+        assert not (tmp_path / 'telemetry.sqlite').exists()
         assert reports.empty()
     finally:
         worker.close()
@@ -134,7 +174,8 @@ def test_native_worker_never_counts_health_checks_or_reconnection(tmp_path, repo
             worker.call('hello', {})
             assert reports.empty()
             for _ in range(2):
-                worker.call('telemetry_start', {'launch': launch})
+                options = worker.call('telemetry_start', {'launch': launch})
+                assert not options['ask_crashes'] and 'startup' not in options
             if launch:
                 assert reports.get(timeout=2)[0] == 'report'
             assert reports.empty()
@@ -145,7 +186,9 @@ def test_native_worker_never_counts_health_checks_or_reconnection(tmp_path, repo
 def test_native_markers_only_accept_predefined_faults_and_obey_consent(tmp_path, reports):
     worker = Worker(tmp_path)
     try:
-        options = worker.call('telemetry_configure', {'startup': False, 'crashes': True})
+        options = worker.call('telemetry_start', {'launch': True})
+        assert reports.get(timeout=2)[0] == 'report'
+        assert not options['crashes'] and not options['ask_crashes']
         path = Path(options['marker'] + '.exception')
         path.touch()
         assert reports.empty()
@@ -155,15 +198,70 @@ def test_native_markers_only_accept_predefined_faults_and_obey_consent(tmp_path,
     relaunched = Worker(tmp_path)
     try:
         options = relaunched.call('telemetry_start', {'launch': True})
+        assert reports.get(timeout=2)[0] == 'report'
+        assert options['ask_crashes'] and reports.empty()
+        assert not relaunched.call('telemetry_start', {'launch': True})['ask_crashes']
+        options = relaunched.call('telemetry_configure', {'crashes': True})
         endpoint, event = reports.get(timeout=2)
         assert endpoint == 'crash' and event['level'] == 'fatal'
         assert event['exception']['type'] == 'NSException'
         assert not path.exists()
         marker = Path(options['marker'] + '.worker')
         marker.touch()
-        relaunched.call('telemetry_configure', {'startup': False, 'crashes': False})
+        options = relaunched.call('telemetry_configure', {'crashes': False})
         assert not marker.exists()
-        assert not marker.parent.exists()
+        marker = Path(options['marker'] + '.worker')
+        marker.touch()
         assert reports.empty()
     finally:
         relaunched.close()
+
+    another = Worker(tmp_path)
+    try:
+        options = another.call('telemetry_start', {'launch': True})
+        assert not options['ask_crashes'] and not options['crashes']
+        assert reports.get(timeout=2)[0] == 'report'
+        assert reports.empty()
+        another.call('telemetry_configure', {'crashes': True})
+        assert reports.get(timeout=2)[1]['exception']['type'] == 'WorkerDisconnected'
+    finally:
+        another.close()
+
+
+def test_refusal_survives_native_marker_cleanup_error(tmp_path, reports, monkeypatch):
+    client = telemetry.Telemetry(tmp_path)
+    options = client.configure(crashes=True, native=True)
+    marker = Path(options['marker'] + '.exception')
+    marker.touch()
+    client.exception(AssertionError(), fatal=True)
+
+    def denied(self, **kwargs):
+        raise PermissionError('Unable to delete marker')
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(Path, 'unlink', denied)
+        client.configure(crashes=False)
+    assert client.store.consent().declined_at is not None
+    options = client.configure(crashes=True, native=True)
+    assert marker.parent != Path(options['marker']).parent
+    assert not client.store.pending(client.store.consent())
+    assert reports.empty()
+    client.close()
+
+
+def test_reconnection_imports_marker_but_only_a_new_launch_can_prompt(tmp_path, reports):
+    client = telemetry.Telemetry(tmp_path)
+    marker = Path(client.settings(native=True)['marker'] + '.worker')
+    marker.touch()
+    client.close()
+    worker = Worker(tmp_path)
+    try:
+        assert not worker.call('telemetry_start', {'launch': False})['ask_crashes']
+        assert not marker.exists() and reports.empty()
+    finally:
+        worker.close()
+    reopened = telemetry.Telemetry(tmp_path)
+    assert reopened.start()
+    assert reports.get(timeout=2)[0] == 'report'
+    assert reports.empty()
+    reopened.close()

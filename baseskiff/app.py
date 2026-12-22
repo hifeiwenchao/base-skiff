@@ -117,7 +117,7 @@ def main():
             application.exec()
             QThreadPool.globalInstance().waitForDone(15000)
             return status['code']
-        QTimer.singleShot(0, lambda: QThreadPool.globalInstance().start(telemetry.start))
+        QTimer.singleShot(0, window.start_telemetry)
         return application.exec()
 
 

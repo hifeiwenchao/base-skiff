@@ -82,19 +82,20 @@ class FeedbackDialog(QDialog):
         self.previews = QHBoxLayout()
         layout.addLayout(self.previews)
         self.notice = QLabel(t(
-            '截图将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。'
+            '原图和校验副本保存在私有存储中。发布后的 WebP 截图可由任何持有链接的人查看。请先遮挡账号、密钥和个人信息。'
             '下架后，别人保存的副本仍可能存在。',
-            'Anyone with the public link can view screenshots without signing in. Hide accounts, keys and '
-            'personal information first. Others may keep copies even after removal.'))
+            'Originals and verification copies stay private. Anyone with the link can view the published WebP. '
+            'Hide accounts, keys and personal information first. Others may keep copies after removal.'))
         self.notice.setWordWrap(True)
         layout.addWidget(self.notice)
         self.confirm = QCheckBox(t('我已检查截图，同意公开展示', 'I agree to share these screenshots publicly'))
         self.confirm.toggled.connect(self._refresh)
         layout.addWidget(self.confirm)
-        note = QLabel(t('最多 3 张静态 PNG、JPEG 或 WebP，每张 5 MiB。提交时发送至 api.feiwenchao.com，'
-                        '反馈和截图保留 90 天。邮箱仅用于联系。',
-                        'Up to 3 still PNG, JPEG or WebP images, 5 MiB each. Feedback and screenshots go to '
-                        'api.feiwenchao.com on submission and are kept for 90 days. Email is only for follow-up.'))
+        note = QLabel(t('最多 3 张静态 PNG、JPEG 或 WebP，每张 5 MiB。反馈提交至 api.feiwenchao.com，'
+                        '截图直传至 BaseSkiff 专属存储桶，保留 90 天。邮箱仅用于联系。',
+                        'Up to 3 still PNG, JPEG or WebP images, 5 MiB each. Feedback goes to api.feiwenchao.com '
+                        'and images go directly to BaseSkiff’s private storage. Both are kept for 90 days. '
+                        'Email is only for follow-up.'))
         note.setObjectName('muted')
         note.setWordWrap(True)
         layout.addWidget(note)

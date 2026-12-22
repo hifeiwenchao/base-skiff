@@ -2,27 +2,35 @@ import AppKit
 import SwiftUI
 
 struct PrivacySettings {
-  var startup = false
   var crashes = false
 }
 
 extension WorkbenchStore {
   func privacySettings() async throws -> PrivacySettings {
     let response = try await rpc.call("telemetry_settings", timeout: 5)
-    guard let startup = response["startup"]?.bool, let crashes = response["crashes"]?.bool else {
+    guard let crashes = response["crashes"]?.bool else {
       throw RPCError.protocolError("Invalid reporting preferences")
     }
     NativeFaults.configure(response)
-    return PrivacySettings(startup: startup, crashes: crashes)
+    return PrivacySettings(crashes: crashes)
   }
 
   func savePrivacy(_ settings: PrivacySettings) async throws {
     let response = try await rpc.call(
-      "telemetry_configure",
-      params: ["startup": .bool(settings.startup), "crashes": .bool(settings.crashes)], timeout: 5)
+      "telemetry_configure", params: ["crashes": .bool(settings.crashes)], timeout: 5)
     NativeFaults.configure(response)
-    guard response["startup"]?.bool == settings.startup, response["crashes"]?.bool == settings.crashes
+    guard response["crashes"]?.bool == settings.crashes
     else { throw RPCError.protocolError("Reporting preferences were not saved") }
+  }
+
+  func respondToCrashPrompt(allow: Bool) async {
+    showingCrashConsent = false
+    do {
+      try await savePrivacy(PrivacySettings(crashes: allow))
+    } catch {
+      self.error = t("无法保存选择，请在「隐私与诊断」中重试。",
+                     "Could not save your choice. Try again in Privacy and diagnostics.")
+    }
   }
 }
 
@@ -44,7 +52,7 @@ enum NativeFaults {
   }()
 
   static func configure(_ response: WireValue?) {
-    let prefix = response?["crashes"]?.bool == true ? response?["marker"]?.string : nil
+    let prefix = response?["marker"]?.string
     lock.withLock {
       exceptionPath = prefix.map { $0 + ".exception" }
       workerPath = prefix.map { $0 + ".worker" }
@@ -71,7 +79,7 @@ struct PrivacyView: View {
   @ObservedObject var store: WorkbenchStore
   @Environment(\.dismiss) private var dismiss
   @State private var options = PrivacySettings()
-  @State private var loaded = false
+  @State private var original: Bool?
   @State private var saving = false
   @State private var error = ""
 
@@ -79,22 +87,23 @@ struct PrivacyView: View {
     VStack(alignment: .leading, spacing: 16) {
       Text(store.t("隐私与诊断", "Privacy and diagnostics")).font(.title2.bold())
       VStack(alignment: .leading, spacing: 8) {
-        Toggle(store.t("分享启动统计", "Share startup statistics"), isOn: $options.startup)
+        Text(store.t("启动统计", "Startup statistics")).font(.headline)
         detail(
-          "从下次成功启动起统计安装量、启动次数和活跃情况。启动明细保留 30 天，安装和每日活跃记录长期保留。",
-          "Count installations, launches and activity from the next successful launch. Launch details are kept for 30 days. Installation and daily activity records are retained long term.")
+          "每次成功启动时自动上报，用于统计安装量、启动次数和活跃情况。启动明细保留 30 天，安装和每日活跃记录长期保留。",
+          "Successful launches are reported automatically to count installations, launches and activity. Launch details are kept for 30 days. Installation and daily activity records are retained long term.")
         Divider().padding(.vertical, 4)
-        Toggle(store.t("分享崩溃与异常报告", "Share crash and error reports"), isOn: $options.crashes)
+        Toggle(store.t("允许自动发送崩溃与异常报告", "Automatically send crash and error reports"),
+               isOn: $options.crashes).disabled(original == nil || saving)
         detail(
-          "帮助定位故障，发送严重程度、异常类别、应用代码位置和运行时版本。待发报告在本机最多保留 7 天，服务端明细保留 30 天，问题汇总长期保留。",
-          "Help diagnose failures with severity, error category, app code locations and runtime version. Pending reports are kept locally for up to 7 days. The server keeps details for 30 days and issue totals long term.")
-      }.disabled(!loaded || saving)
+          "本机最多暂存 7 天的脱敏报告。允许后会补发有效报告，包含严重程度、异常类型、应用代码位置和运行时版本。服务端保留明细 30 天，长期保留问题汇总。",
+          "Sanitized reports stay on this device for up to 7 days. Allowing sends pending reports with severity, error type, app code locations and runtime version. The server keeps details for 30 days and issue totals long term.")
+        detail(
+          "关闭并保存会清除当前待发报告，30 天内不再询问。你可以随时重新允许。两端共用同一数据目录时共享此选择。",
+          "Turn off and save to clear pending reports and pause prompts for 30 days. You can allow sending anytime. Both editions share this choice in the same data directory.")
+      }
       detail(
-        "开启的项目会向 api.feiwenchao.com 发送随机安装和事件编号、时间、应用版本、系统版本和处理器架构。统计与诊断会排除 SQL、查询结果、路径和凭据。",
-        "Enabled reports send random installation and event IDs, time, app and OS versions and architecture to api.feiwenchao.com. These reports exclude SQL, results, paths and credentials.")
-      detail(
-        "两端共用同一数据目录时共享设置。随时在此取消勾选并保存，即可停止对应上报并清除待发记录。",
-        "Both editions share these choices. Uncheck and save here at any time to stop reporting and clear pending events.")
+        "统计与诊断会向 api.feiwenchao.com 发送随机安装和事件编号、时间、应用版本、系统版本和处理器架构。报告会排除 SQL、查询结果、路径和凭据。",
+        "Reports send random installation and event IDs, time, app and OS versions and architecture to api.feiwenchao.com. These reports exclude SQL, results, paths and credentials.")
       if !error.isEmpty { Text(error).foregroundStyle(.red) }
       HStack {
         Spacer()
@@ -112,13 +121,14 @@ struct PrivacyView: View {
                                    "Could not save privacy settings. Check local storage and try again.")
             }
           }
-        }.keyboardShortcut(.defaultAction).disabled(!loaded || saving || !store.connected)
+        }.keyboardShortcut(.defaultAction)
+          .disabled(original == nil || original == options.crashes || saving || !store.connected)
       }
     }.padding(24).frame(width: 520).interactiveDismissDisabled(saving)
       .task {
         do {
           options = try await store.privacySettings()
-          loaded = true
+          original = options.crashes
         } catch {
           self.error = store.t("无法读取隐私设置，请稍后重试。",
                                "Could not read privacy settings. Try again later.")

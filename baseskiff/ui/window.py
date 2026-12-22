@@ -80,7 +80,7 @@ from baseskiff.ui.editor import QueryEditor, QueryHighlighter
 from baseskiff.ui.explore_tools import ExploreToolsDialog, RelatedRowsDialog
 from baseskiff.ui.feedback import FeedbackBar
 from baseskiff.ui.icons import icon
-from baseskiff.ui.privacy import PrivacyDialog
+from baseskiff.ui.privacy import PrivacyDialog, ask_crash_consent
 from baseskiff.ui.query_plan import QueryPlanDialog
 from baseskiff.ui.redis_live import RedisLiveDialog
 from baseskiff.ui.redis_modules import QtRedisModulesDialog
@@ -577,6 +577,15 @@ class MainWindow(QMainWindow):
         if self.telemetry is not None:
             menu.addAction(self.t('隐私与诊断…', 'Privacy and diagnostics…'), self.show_privacy)
         menu.exec(self.display_settings_button.mapToGlobal(self.display_settings_button.rect().bottomLeft()))
+
+    def start_telemetry(self):
+        self.telemetry_worker = Worker(self.telemetry.start)
+        self.telemetry_worker.signals.result.connect(self._telemetry_started)
+        QThreadPool.globalInstance().start(self.telemetry_worker)
+
+    def _telemetry_started(self, ask):
+        if ask and self.isVisible():
+            ask_crash_consent(self)
 
     def show_privacy(self):
         dialog = PrivacyDialog(self, self.telemetry)

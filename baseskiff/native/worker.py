@@ -147,14 +147,14 @@ class Worker:
         if type(launch) is not bool:
             raise ValueError('launch must be a boolean.')
         self._desktop_connected = True
-        self.telemetry.start(launch=launch)
-        return self.telemetry_settings()
+        ask = self.telemetry.start(launch=launch)
+        return {**self.telemetry_settings(), 'ask_crashes': ask}
 
     def telemetry_settings(self):
         return self.telemetry.settings(native=True)
 
-    def telemetry_configure(self, startup, crashes):
-        return self.telemetry.configure(startup, crashes, native=True)
+    def telemetry_configure(self, crashes):
+        return self.telemetry.configure(crashes, native=True)
 
     @staticmethod
     def plan_nodes(result):

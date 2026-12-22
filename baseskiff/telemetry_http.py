@@ -54,9 +54,9 @@ def post(host, path, body, content_type, *, timeout=10, cancel_token=None):
         connection.close()
 
 
-def post_json(endpoint, body, *, cancel_token=None):
+def post_json(endpoint, body, *, cancel_token=None, timeout=10):
     return post(HOST, '/api/telemetry/v1/' + endpoint, body, 'application/json',
-                timeout=2 if endpoint == 'report' else 10, cancel_token=cancel_token)
+                timeout=2 if endpoint == 'report' else timeout, cancel_token=cancel_token)
 
 
 def accepted(status, body):

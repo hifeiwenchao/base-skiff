@@ -75,7 +75,9 @@ import UniformTypeIdentifiers
       // Keep the immutable request across timeouts and even a local worker restart.
       guard let submission else { throw CocoaError(.coderInvalidValue) }
       try Task.checkCancellation()
-      let response = try await rpc.call("feedback_submit", params: ["submission": submission])
+      // The worker may make three 60-second image submissions, with backoff.
+      let response = try await rpc.call("feedback_submit", params: ["submission": submission],
+                                        timeout: submission["upload_ids"] == nil ? 120 : 240)
       if failed(response, language: language) { return }
       guard let id = response["feedback_id"]?.string, UUID(uuidString: id) != nil else {
         throw CocoaError(.coderInvalidValue)
@@ -154,15 +156,15 @@ struct FeedbackView: View {
           }
         }
         Text(store.t(
-          "截图将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。下架后，别人保存的副本仍可能存在。",
-          "Anyone with the public link can view screenshots without signing in. Hide accounts, keys and personal information first. Others may keep copies even after removal."
+          "原图和校验副本保存在私有存储中。发布后的 WebP 截图可由任何持有链接的人查看。请先遮挡账号、密钥和个人信息。下架后，别人保存的副本仍可能存在。",
+          "Originals and verification copies stay private. Anyone with the link can view the published WebP. Hide accounts, keys and personal information first. Others may keep copies after removal."
         )).fixedSize(horizontal: false, vertical: true)
         Toggle(store.t("我已检查截图，同意公开展示", "I checked the screenshots and agree to share them publicly"),
                isOn: $draft.confirmed)
       }
       Text(store.t(
-        "最多 3 张静态 PNG、JPEG 或 WebP，每张 5 MiB。提交时发送至 api.feiwenchao.com，反馈和截图保留 90 天。邮箱仅用于联系。",
-        "Up to 3 still PNG, JPEG or WebP images, 5 MiB each. Feedback and screenshots go to api.feiwenchao.com on submission and are kept for 90 days. Email is only for follow-up."
+        "最多 3 张静态 PNG、JPEG 或 WebP，每张 5 MiB。反馈提交至 api.feiwenchao.com，截图直传至 BaseSkiff 专属存储桶，保留 90 天。邮箱仅用于联系。",
+        "Up to 3 still PNG, JPEG or WebP images, 5 MiB each. Feedback goes to api.feiwenchao.com and images go directly to BaseSkiff’s private storage. Both are kept for 90 days. Email is only for follow-up."
       )).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
   }

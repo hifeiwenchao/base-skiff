@@ -67,6 +67,23 @@ struct WorkbenchView: View {
       ConnectionEditor(store: store, existing: editingConnection)
     }
     .sheet(isPresented: $store.showingPrivacy) { PrivacyView(store: store) }
+    .alert(
+      store.t("发现待发报告。允许自动发送崩溃与异常报告吗？",
+              "Allow BaseSkiff to send pending and future crash and error reports?"),
+      isPresented: $store.showingCrashConsent
+    ) {
+      Button(store.t("拒绝并清除", "Decline and clear"), role: .cancel) {
+        Task { await store.respondToCrashPrompt(allow: false) }
+      }
+      Button(store.t("允许发送", "Allow")) {
+        Task { await store.respondToCrashPrompt(allow: true) }
+      }
+    } message: {
+      Text(store.t(
+        "报告包含随机安装编号、系统信息、异常类型和应用代码位置，发送至 api.feiwenchao.com。报告会排除 SQL、查询结果、路径和凭据。\n\n拒绝会清除当前待发报告，30 天内不再询问。你可以随时在「隐私与诊断」中更改选择。",
+        "Reports sent to api.feiwenchao.com include a random installation ID, system details, error type and app code locations. They exclude SQL, results, paths and credentials.\n\nDeclining clears pending reports and pauses prompts for 30 days. You can change this anytime in Privacy and diagnostics."
+      ))
+    }
     .sheet(isPresented: $store.showingFeedback) { FeedbackView(store: store) }
     .sheet(isPresented: $showingPalette, onDismiss: {
       if pendingFavorites {

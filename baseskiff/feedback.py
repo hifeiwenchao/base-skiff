@@ -15,6 +15,8 @@ from .telemetry_payload import APP_ID, valid_id
 
 _SUBMIT = 'feedback/submit'
 _TOKEN = 'oss_token'
+# Reserve time for the server's 45-second image check, binding and receipt.
+_IMAGE_SUBMIT_TIMEOUT = 60
 _MESSAGES = {
     'content': ('请填写 1–2000 个字符的反馈，或添加截图。', 'Enter 1–2,000 characters or add a screenshot.'),
     'email': ('请填写单个有效邮箱，或留空。', 'Enter a single valid email address or leave it blank.'),
@@ -103,11 +105,12 @@ class FeedbackClient:
         if len(body) > 32768:
             raise _Failure('invalid')
         submitting = endpoint == _SUBMIT
+        timeout = _IMAGE_SUBMIT_TIMEOUT if submitting and data.get('upload_ids') else 10
         for attempt in range(3):
             token.raise_if_cancelled()
             self._check_limit(endpoint)
             try:
-                status, raw, retry = http.post_json(endpoint, body, cancel_token=token)
+                status, raw, retry = http.post_json(endpoint, body, cancel_token=token, timeout=timeout)
             except http.NETWORK_ERRORS:
                 status, raw, retry = 0, b'', None
             reply = http.accepted(status, raw)
@@ -145,7 +148,7 @@ class FeedbackClient:
             occurrences[image.digest] += 1
             key = (request_id, image.digest, occurrences[image.digest])
             keys.append(key)
-            if key not in self._uploads or self._uploads[key][1] <= time.time():
+            if key not in self._uploads or self._uploads[key][1] <= time.time() + _IMAGE_SUBMIT_TIMEOUT:
                 missing.append((key, image))
         self._uploads = {key: self._uploads[key] for key in keys if key in self._uploads}
         if missing:
@@ -165,8 +168,11 @@ class FeedbackClient:
                     raise _Failure('upload')
                 self._uploads[key] = (form.upload_id, form.bind_until)
         ids = [self._uploads[key][0] for key in keys]
-        if len(ids) != len(set(ids)) or any(self._uploads[key][1] <= time.time() for key in keys):
+        if len(ids) != len(set(ids)):
             self._uploads.clear()
+            raise _Failure('upload')
+        if min(self._uploads[key][1] for key in keys) <= time.time() + _IMAGE_SUBMIT_TIMEOUT:
+            # A reissued form does not extend the binding deadline of earlier uploads.
             raise _Failure('upload')
         return ids
 
@@ -210,7 +216,9 @@ class FeedbackClient:
                 self._uploads.clear()
                 return {'feedback_id': data['feedback_id']}
         except _Failure as exc:
-            if not exc.result['locked']:
+            if exc.result['error'] == 'unavailable':
+                # A disabled app or scene invalidates all outstanding upload IDs. Field
+                # corrections reuse matching uploads with enough time left to bind.
                 with self._lock:
                     self._uploads.clear()
             return exc.result

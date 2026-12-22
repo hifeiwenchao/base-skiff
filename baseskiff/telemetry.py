@@ -1,4 +1,4 @@
-"""Opt-in desktop startup counts and content-free exception diagnostics."""
+"""Automatic desktop launch counts and consent-gated exception diagnostics."""
 from __future__ import annotations
 
 import platform
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from . import __version__
 from . import telemetry_http as http
 from . import telemetry_payload as payload
-from .telemetry_store import CRASH_TTL, MAX_CRASHES, Consent, TelemetryStore
+from .telemetry_store import CRASH_TTL, MAX_CRASHES, TelemetryStore
 
 _LIMITS = {'report': 4096, 'crash': payload.MAX_CRASH_BYTES}
 _BACKOFF = (5, 30)
@@ -34,7 +34,7 @@ def _retry_delay(attempt, retry_after):
 @dataclass
 class _Delivery:
     endpoint: str
-    grant: str
+    key: str
     event_id: str
     occurred: int
     body: bytes
@@ -57,20 +57,14 @@ class Telemetry:
         self._closed = False
         self._sender = None
 
-    def _consent(self):
-        try:
-            return self.store.consent()
-        except _STORAGE_ERRORS:
-            return Consent()
-
     def settings(self, *, native=False):
         return self._options(self.store.consent(), native)
 
     def _options(self, state, native):
-        result = {'startup': bool(state.startup), 'crashes': bool(state.crashes)}
-        if native and state.crashes and payload.VERSION.fullmatch(__version__):
+        result = {'crashes': state.allowed}
+        if native and payload.VERSION.fullmatch(__version__):
             try:
-                marker = self.store.marker_prefix(state.crashes, __version__)
+                marker = self.store.marker_prefix(state.crash_key, __version__)
                 if marker:
                     result['marker'] = marker
             except _STORAGE_ERRORS:
@@ -108,58 +102,56 @@ class Telemetry:
                 threading.excepthook = previous_thread
             self.close()
 
-    def configure(self, startup, crashes, *, native=False):
-        state = self.store.configure(startup, crashes)
-        with self._condition:
-            for key, item in list(self._queue.items()):
-                if item.grant not in (state.startup, state.crashes):
-                    del self._queue[key]
-            self._condition.notify()
+    def configure(self, crashes, *, native=False):
+        state, was_allowed = self.store.configure(crashes)
+        if state.allowed and not was_allowed:
+            self._resume_crashes(state)
+        elif not state.allowed:
+            with self._condition:
+                for key, item in list(self._queue.items()):
+                    if item.endpoint == 'crash':
+                        del self._queue[key]
+                self._condition.notify()
         return self._options(state, native)
 
     def start(self, *, launch=True):
+        """Start one desktop session. Return whether its UI should ask for crash consent."""
         with self._condition:
             if self._started or self._closed:
-                return
+                return False
             self._started = True
-        state = self._consent()
-        if launch and state.startup:
-            try:
-                self._record(state, 'report', event='startup')
-            except (OSError, ValueError, RuntimeError):
-                pass
-        if state.crashes:
-            try:
-                self._import_markers(state)
-                if not launch:
-                    return
-                for key, occurred, body, due in self.store.pending(state.crashes):
-                    if payload.valid_crash(body, state.installation_id, key, occurred):
-                        self._enqueue(_Delivery('crash', state.crashes, key, occurred, body, due))
-                    else:
-                        self.store.finish(key)
-            except _STORAGE_ERRORS:
-                pass
+        try:
+            state = self.store.consent()
+            if not launch:
+                # Reconnecting imports the worker-loss marker without another prompt or launch.
+                self.store.pending(state)
+                return False
+        except _STORAGE_ERRORS:
+            return False
+        try:
+            self._record(state, 'report', event='startup')
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return self._resume_crashes(state)
 
-    def _import_markers(self, state):
-        now = int(time.time())
-        for path, event_id, version, occurred in self.store.native_markers(state.crashes):
-            if payload.VERSION.fullmatch(version) and now - CRASH_TTL <= occurred <= now + 300:
-                level, kind, message = payload.NATIVE_FAULTS[path.suffix]
-                body = payload.encode(state.installation_id, event_id, occurred, version,
-                                      os='macos', level=level, exception={'type': kind, 'message': message})
-                self.store.save(state.crashes, event_id, occurred, body)
-            path.unlink(missing_ok=True)
+    def _resume_crashes(self, state):
+        try:
+            pending = self.store.pending(state)
+        except _STORAGE_ERRORS:
+            return False
+        if not state.allowed:
+            return bool(pending) and state.can_ask()
+        for event_id, occurred, body, due in pending:
+            self._enqueue(_Delivery('crash', state.crash_key, event_id, occurred, body, due))
+        return False
 
     def exception(self, error, *, fatal=False):
         if self._closed or not isinstance(error, Exception):
             return
         try:
-            state = self._consent()
-            if state.crashes:
-                self._record(state, 'crash', level='fatal' if fatal else 'error',
-                             exception=payload.exception_info(error),
-                             runtime={'name': 'python', 'version': platform.python_version()})
+            self._record(self.store.consent(), 'crash', level='fatal' if fatal else 'error',
+                         exception=payload.exception_info(error),
+                         runtime={'name': 'python', 'version': platform.python_version()})
         except Exception:
             # Diagnostics must never replace the exception that triggered the hook.
             pass
@@ -176,15 +168,16 @@ class Telemetry:
                               **payload.environment(), **fields)
         if len(body) > _LIMITS[endpoint] or not payload.VERSION.fullmatch(__version__):
             return
-        grant = state.startup
+        key = state.installation_id
         if endpoint == 'crash':
-            grant = state.crashes
-            try:
-                if not self.store.save(grant, event_id, occurred, body) or fields['level'] == 'fatal':
-                    return
-            except _STORAGE_ERRORS:
+            if not payload.valid_crash(body, state.installation_id, event_id, occurred):
                 return
-        self._enqueue(_Delivery(endpoint, grant, event_id, occurred, body))
+            if not self.store.save(state, event_id, occurred, body):
+                return
+            if not state.allowed or fields['level'] == 'fatal':
+                return
+            key = state.crash_key
+        self._enqueue(_Delivery(endpoint, key, event_id, occurred, body))
 
     def _enqueue(self, item):
         with self._condition:
@@ -228,7 +221,7 @@ class Telemetry:
             if not startup:
                 self.store.finish(item.event_id)
             return
-        allowed = self.store.claim(item.grant, item.event_id, startup=startup)
+        allowed = self.store.claim(item.key, item.event_id, startup=startup)
         if allowed is None or self._closed:
             return
         if allowed:
@@ -242,7 +235,7 @@ class Telemetry:
             status, outcome, retry_after = 0, 'retry', None
         if outcome == 'retry':
             item.due = time.time() + _retry_delay(min(item.attempt, len(_BACKOFF) - 1), retry_after)
-            active = self.store.defer(item.grant, item.event_id, item.due, throttled=status == 429)
+            active = self.store.defer(item.key, item.event_id, item.due, throttled=status == 429)
             if active and item.attempt < len(_BACKOFF):
                 item.attempt += 1
                 self._enqueue(item)
@@ -250,7 +243,7 @@ class Telemetry:
             self.store.finish(item.event_id)
         elif not startup:
             # Preserve an unacknowledged report until expiry, but do not retry a permanent rejection.
-            self.store.defer(item.grant, item.event_id, item.expires + 1)
+            self.store.defer(item.key, item.event_id, item.expires + 1)
 
     def close(self):
         with self._condition:

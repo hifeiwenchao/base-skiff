@@ -154,6 +154,7 @@ struct TreeTarget {
   @Published private(set) var connecting = false
   @Published private(set) var telemetryAvailable = false
   @Published private(set) var feedbackAvailable = false
+  @Published var showingCrashConsent = false
   @Published var showingPrivacy = false
   @Published var showingFeedback = false
   private var didLaunch = false
@@ -213,11 +214,13 @@ struct TreeTarget {
           "telemetry_start", params: ["launch": .bool(launch)], timeout: 2)
         NativeFaults.configure(response)
         telemetryAvailable = connected
+        showingCrashConsent = connected && launch && response?["ask_crashes"]?.bool == true
       }
     } catch { report(error) }
   }
   private func workerLost(_ failure: Error) {
     if telemetryAvailable { NativeFaults.recordWorkerLoss() }
+    showingCrashConsent = false
     telemetryAvailable = false
     feedbackAvailable = false
     connected = false

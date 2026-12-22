@@ -12,6 +12,8 @@ from PIL import Image, PngImagePlugin
 from baseskiff import feedback
 from baseskiff.cancellation import CancellationToken, QueryCancelled
 
+OSS_HOST = 'base-skiff.oss-cn-shanghai.aliyuncs.com'
+
 
 def identifier():
     return str(uuid.uuid4())
@@ -21,13 +23,13 @@ def reply(data):
     return 200, json.dumps({'code': 0, 'data': data}).encode(), None
 
 
-def form(mime):
-    now = datetime.now(timezone.utc)
+def form(mime, now=None):
+    now = now or datetime.now(timezone.utc)
     return {
         'upload_id': identifier(),
-        'upload_url': 'https://inbox.example.com',
-        'expires_at': (now + timedelta(minutes=5)).isoformat(),
-        'bind_expires_at': (now + timedelta(minutes=35)).isoformat(),
+        'upload_url': f'https://{OSS_HOST}',
+        'expires_at': (now + timedelta(minutes=5)).isoformat().replace('+00:00', 'Z'),
+        'bind_expires_at': (now + timedelta(minutes=35)).isoformat().replace('+00:00', 'Z'),
         'fields': {
             'key': 'incoming/feedback_screenshot/' + uuid.uuid4().hex + '.png',
             'Content-Type': mime, 'Cache-Control': 'no-store', 'success_action_status': '201',
@@ -69,6 +71,7 @@ def test_text_only_retries_the_same_body_and_checks_receipt(client, monkeypatch)
     def server(host, path, body, content_type, **kwargs):
         assert host == 'api.feiwenchao.com' and path == '/api/telemetry/v1/feedback/submit'
         assert content_type == 'application/json'
+        assert kwargs['timeout'] == 10
         sent.append(body)
         if len(sent) == 1:
             raise TimeoutError()
@@ -122,11 +125,12 @@ def test_partial_upload_reissues_only_missing_file_and_uncertain_submit_keeps_id
             grants.extend(zip(uploads, data['files'], strict=True))
             return reply({'uploads': uploads})
         if path.endswith('/feedback/submit'):
+            assert kwargs['timeout'] > 45
             submissions.append(body)
             if len(submissions) <= 3:
                 raise TimeoutError()
             return reply({'feedback_id': receipt})
-        assert host == 'inbox.example.com' and path == '/'
+        assert host == OSS_HOST and path == '/'
         assert content_type.startswith('multipart/form-data; boundary=')
         packet = BytesParser(policy=policy.default).parsebytes(
             b'Content-Type: ' + content_type.encode() + b'\r\n\r\n' + body)
@@ -160,8 +164,12 @@ def test_partial_upload_reissues_only_missing_file_and_uncertain_submit_keeps_id
 
 
 @pytest.mark.parametrize('target', [
-    'http://inbox.example.com', 'https://api.feiwenchao.com', 'https://a:password@example.com',
-    'https://127.0.0.1', 'https://inbox.example.com/path?secret=1', 'https://inbox.example.com#x',
+    f'http://{OSS_HOST}', 'https://api.feiwenchao.com', f'https://a:password@{OSS_HOST}',
+    'https://127.0.0.1', f'https://{OSS_HOST}/path?secret=1', f'https://{OSS_HOST}#x',
+    f'https://{OSS_HOST}?', f'https://{OSS_HOST}:443', f'https://{OSS_HOST}.example.com',
+    'https://inbox.example.com', 'https://other-app.oss-cn-shanghai.aliyuncs.com',
+    'https://base-skiff.oss-cn-shanghai-internal.aliyuncs.com',
+    'https://base-skiff.oss-cn-beijing.aliyuncs.com',
 ])
 def test_invalid_form_target_rejected_before_upload(client, tmp_path, monkeypatch, target):
     chosen = select(client, image_at(tmp_path))
@@ -174,6 +182,100 @@ def test_invalid_form_target_rejected_before_upload(client, tmp_path, monkeypatc
 
     monkeypatch.setattr(feedback.http, 'post', server)
     assert 'error' in client.prepare(identifier(), 'other', 'hello', '', [chosen], True)
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('x-oss-signature-version', 'OSS2'), ('x-oss-credential', ''), ('x-oss-date', None),
+    ('policy', ''), ('x-oss-signature', None), ('Content-Type', 'image/jpeg'),
+    ('file', 'unexpected'), ('x-oss-forbid-overwrite', 'false'),
+])
+def test_invalid_signed_fields_stop_the_entire_batch(client, tmp_path, monkeypatch, field, value):
+    files = [select(client, image_at(tmp_path, i)) for i in range(2)]
+    valid, invalid = form('image/png'), form('image/png')
+    if value is None:
+        del invalid['fields'][field]
+    else:
+        invalid['fields'][field] = value
+
+    def server(host, path, *args, **kwargs):
+        assert path.endswith('/oss_token')
+        return reply({'uploads': [valid, invalid]})
+
+    monkeypatch.setattr(feedback.http, 'post', server)
+    assert client.prepare(identifier(), 'other', '', '', files, True)['error'] == 'upload'
+
+
+def test_unbound_bucket_never_silently_removes_screenshots(client, tmp_path, monkeypatch):
+    files = [select(client, image_at(tmp_path))]
+    key, receipt = identifier(), identifier()
+    calls = []
+
+    def server(host, path, body, *args, **kwargs):
+        calls.append(path)
+        if path.endswith('/oss_token'):
+            return 403, b'{"code":10403}', None
+        assert json.loads(body)['content'] == 'text'
+        return reply({'feedback_id': receipt})
+
+    monkeypatch.setattr(feedback.http, 'post', server)
+    assert client.prepare(key, 'other', 'text', '', files, True)['error'] == 'upload'
+    assert calls == ['/api/telemetry/v1/oss_token']
+    text_only = client.prepare(key, 'other', 'text', '', [], False)['submission']
+    assert client.submit(text_only) == {'feedback_id': receipt}
+
+
+def test_only_refresh_attachments_that_may_expire_during_binding(client, tmp_path, monkeypatch):
+    key = identifier()
+    files = [select(client, image_at(tmp_path, i)) for i in range(2)]
+    issued = []
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(feedback.time, 'time', lambda: now.timestamp())
+
+    def server(host, path, body, *args, **kwargs):
+        if path.endswith('/oss_token'):
+            request = json.loads(body)
+            assert request['request_id'] == key
+            assert len(request['files']) == 1
+            issued.append(form('image/png', now))
+            return reply({'uploads': [issued[-1]]})
+        assert path == '/'
+        return 201, b'', None
+
+    monkeypatch.setattr(feedback.http, 'post', server)
+    client.prepare(key, 'other', '', '', files[:1], True)
+    now += timedelta(minutes=20)
+    client.prepare(key, 'other', '', '', files, True)
+    now += timedelta(minutes=14, seconds=30)
+    prepared = client.prepare(key, 'other', '', '', files, True)['submission']
+    assert len(issued) == 3
+    assert prepared['upload_ids'] == [issued[2]['upload_id'], issued[1]['upload_id']]
+
+
+def test_correcting_a_rejected_submission_preserves_valid_attachments(client, tmp_path, monkeypatch):
+    key, receipt = identifier(), identifier()
+    files = [select(client, image_at(tmp_path, i)) for i in range(3)]
+    issued = []
+
+    def server(host, path, body, *args, **kwargs):
+        if path == '/':
+            return 201, b'', None
+        data = json.loads(body)
+        assert data['request_id'] == key
+        if path.endswith('/oss_token'):
+            forms = [form('image/png') for _ in data['files']]
+            issued.extend(item['upload_id'] for item in forms)
+            return reply({'uploads': forms})
+        if len(issued) == 2:
+            return 422, b'{"code":10422}', None
+        assert data['upload_ids'] == [issued[0], issued[2]]
+        return reply({'feedback_id': receipt})
+
+    monkeypatch.setattr(feedback.http, 'post', server)
+    initial = client.prepare(key, 'bug', '', '', files[:2], True)['submission']
+    assert client.submit(initial)['error'] == 'invalid'
+    corrected = client.prepare(key, 'bug', '', '', files[::2], True)['submission']
+    assert client.submit(corrected) == {'feedback_id': receipt}
+    assert len(issued) == 3
 
 
 def test_feedback_http_errors_do_not_leak_responses_or_bypass_limits(client, monkeypatch):
@@ -229,7 +331,7 @@ def test_reject_oversized_mislabeled_or_moving_images(client, tmp_path):
 def test_expired_form_is_never_uploaded_and_conflict_blocks_draft(client, tmp_path, monkeypatch):
     image = select(client, image_at(tmp_path))
     grant = form('image/png')
-    grant['expires_at'] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    grant['expires_at'] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat().replace('+00:00', 'Z')
     calls = []
 
     def server(host, path, *args, **kwargs):

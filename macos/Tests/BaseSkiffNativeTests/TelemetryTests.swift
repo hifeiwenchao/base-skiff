@@ -62,9 +62,24 @@ final class TelemetryTests: XCTestCase {
     let data = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: data) }
-    let client = RPCClient(
-      workerExecutable: URL(fileURLWithPath: python),
-      arguments: ["-m", "baseskiff.native.worker", "--data-dir", data.path])
+    let script = #"""
+      import json, sys
+      from pathlib import Path
+      from baseskiff import telemetry_http
+      from baseskiff.native.worker import main
+      root = Path(sys.argv[1])
+      def server(endpoint, body, **kwargs):
+          event = json.loads(body)
+          assert event['app_id'] == 'base-skiff'
+          if endpoint == 'crash':
+              assert event['exception']['type'] == 'WorkerDisconnected'
+          (root / endpoint).touch()
+          return 200, b'{"code":0}', None
+      telemetry_http.post_json = server
+      main(["--data-dir", str(root)])
+      """#
+    let client = RPCClient(workerExecutable: URL(fileURLWithPath: python),
+                           arguments: ["-c", script, data.path])
     defer { client.stop() }
     let suite = UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -72,25 +87,42 @@ final class TelemetryTests: XCTestCase {
     let store = WorkbenchStore(rpc: client, defaults: defaults)
     await store.start()
     XCTAssertTrue(store.telemetryAvailable)
+    XCTAssertFalse(store.showingCrashConsent)
     let original = try await store.privacySettings()
-    XCTAssertFalse(original.startup)
     XCTAssertFalse(original.crashes)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: data.appendingPathComponent("telemetry.sqlite").path))
-    try await store.savePrivacy(PrivacySettings(startup: false, crashes: true))
-    let saved = try await store.privacySettings()
-    XCTAssertFalse(saved.startup)
-    XCTAssertTrue(saved.crashes)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: data.appendingPathComponent("telemetry.sqlite").path))
     NativeFaults.recordWorkerLoss()
     let paths = FileManager.default.subpaths(atPath: data.path) ?? []
     let marker = try XCTUnwrap(paths.first { $0.hasSuffix(".worker") })
     let file = data.appendingPathComponent(marker)
     XCTAssertTrue(try Data(contentsOf: file).isEmpty)
-    try await store.savePrivacy(PrivacySettings(startup: true, crashes: false))
-    let changed = try await store.privacySettings()
-    XCTAssertTrue(changed.startup)
-    XCTAssertFalse(changed.crashes)
+    client.stop()
+
+    let reopened = RPCClient(workerExecutable: URL(fileURLWithPath: python),
+                             arguments: ["-c", script, data.path])
+    defer { reopened.stop() }
+    let next = WorkbenchStore(rpc: reopened, defaults: defaults)
+    await next.start()
+    XCTAssertTrue(next.showingCrashConsent)
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-    try await store.savePrivacy(PrivacySettings())
+    let crash = data.appendingPathComponent("crash").path
+    XCTAssertFalse(FileManager.default.fileExists(atPath: crash))
+    await next.respondToCrashPrompt(allow: true)
+    XCTAssertFalse(next.showingCrashConsent)
+    let saved = try await next.privacySettings()
+    XCTAssertTrue(saved.crashes)
+    for _ in 0..<100 {
+      if FileManager.default.fileExists(atPath: crash) { break }
+      try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: data.appendingPathComponent("report").path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: crash))
+    NativeFaults.recordWorkerLoss()
+    try await next.savePrivacy(PrivacySettings(crashes: false))
+    let changed = try await next.privacySettings()
+    XCTAssertFalse(changed.crashes)
+    let remaining = FileManager.default.subpaths(atPath: data.path) ?? []
+    XCTAssertFalse(remaining.contains { $0.hasSuffix(".worker") })
   }
 
   @MainActor func testOnlyFirstSuccessfulConnectionCountsAsALaunch() async throws {
@@ -107,7 +139,8 @@ final class TelemetryTests: XCTestCase {
           result = {
               "hello": {"version": 1, "methods": ["telemetry_start", "telemetry_settings", "telemetry_configure"]},
               "list_connections": [],
-              "telemetry_start": {"startup": False, "crashes": False},
+              "telemetry_start": {"ask_crashes": True, "crashes": False},
+              "telemetry_configure": {"crashes": item.get("params", {}).get("crashes")},
               "launches": launches,
           }.get(method)
           print(json.dumps({"id": item["id"], "version": 1, "result": result}), flush=True)
@@ -125,10 +158,15 @@ final class TelemetryTests: XCTestCase {
     await store.start()
     let first = try await client.call("launches")
     XCTAssertEqual(first, .array([.bool(true)]))
+    XCTAssertTrue(store.showingCrashConsent)
+    await store.respondToCrashPrompt(allow: false)
+    XCTAssertFalse(store.showingCrashConsent)
+    XCTAssertTrue(store.error.isEmpty)
     _ = try? await client.call("exit")
     XCTAssertFalse(store.connected)
     await store.start()
     let second = try await client.call("launches")
     XCTAssertEqual(second, .array([.bool(false)]))
+    XCTAssertFalse(store.showingCrashConsent)
   }
 }

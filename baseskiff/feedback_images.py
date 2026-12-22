@@ -11,11 +11,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import telemetry_http as http
-from .telemetry_payload import valid_id
+from .telemetry_payload import APP_ID, valid_id
 
 MAX_SIZE = 5 * 1024 * 1024
 _FORMATS = {'PNG': 'image/png', 'JPEG': 'image/jpeg', 'WEBP': 'image/webp'}
-_HOST = re.compile(r'(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}')
+_UPLOAD_ORIGIN = f'https://{APP_ID}.oss-cn-shanghai.aliyuncs.com'
 
 
 @dataclass(frozen=True, repr=False)
@@ -65,10 +65,9 @@ def prepare_image(path):
 
 
 def _deadline(value):
-    date = datetime.fromisoformat(value)
-    if date.tzinfo is None:
-        raise ValueError('Missing time zone.')
-    return date.timestamp()
+    if not isinstance(value, str) or not value.endswith('Z'):
+        raise ValueError('Expected a UTC upload deadline.')
+    return datetime.fromisoformat(value).timestamp()
 
 
 @dataclass(frozen=True, repr=False)
@@ -81,11 +80,8 @@ class Upload:
 
     @classmethod
     def parse(cls, form, image):
-        target = urlsplit(form['upload_url'])
-        host = target.hostname
-        if (target.scheme != 'https' or not host or not _HOST.fullmatch(host)
-                or target.netloc.lower() != host or host == http.HOST or target.path not in ('', '/')
-                or target.query or target.fragment):
+        target = form['upload_url']
+        if target not in (_UPLOAD_ORIGIN, _UPLOAD_ORIGIN + '/'):
             raise ValueError('Invalid upload destination.')
         fields = form['fields']
         expires, bind_until = _deadline(form['expires_at']), _deadline(form['bind_expires_at'])
@@ -96,9 +92,11 @@ class Upload:
                 or not fields['key'].startswith('incoming/feedback_screenshot/')
                 or fields['Content-Type'] != image.content_type
                 or fields['success_action_status'] != '201'
+                or fields.get('x-oss-signature-version') != 'OSS4-HMAC-SHA256'
+                or not all(fields.get(name) for name in ('x-oss-credential', 'x-oss-date', 'policy', 'x-oss-signature'))
                 or fields['Cache-Control'] != 'no-store' or fields['x-oss-forbid-overwrite'] != 'true'):
             raise ValueError('Invalid upload form.')
-        return cls(form['upload_id'], host, fields, expires, bind_until)
+        return cls(form['upload_id'], urlsplit(target).hostname, fields, expires, bind_until)
 
     def send(self, image, token):
         from urllib3.filepost import encode_multipart_formdata
