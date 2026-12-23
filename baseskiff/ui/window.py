@@ -64,7 +64,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from baseskiff.adapters import MAX_REDIS_KEYS, REDIS_KEY_SEARCH_MODES
+from baseskiff import __version__
+from baseskiff.adapters import MAX_REDIS_KEYS, MAX_ROWS, REDIS_KEY_SEARCH_MODES
 from baseskiff.cancellation import CancellationToken
 from baseskiff.data_transfer import CsvOptions, preview_csv
 from baseskiff.feedback import FeedbackClient
@@ -333,7 +334,7 @@ class MainWindow(QMainWindow):
         self._console_workspaces = {}
         self._console_scope = None
         self._console_save_timer = None
-        self.setWindowTitle('BaseSkiff — Your data, in one place')
+        self.setWindowTitle('BaseSkiff')
         self.setWindowIcon(icon('boat', '#397b60', 64))
         self.resize(1440, 900)
         self.setMinimumSize(1080, 700)
@@ -456,26 +457,6 @@ class MainWindow(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.tree_menu)
         side.addWidget(self.tree, 1)
-        tip = QFrame(objectName='tip')
-        tip_layout = layout(tip, 12, 8)
-        tip_title = QHBoxLayout()
-        tip_title.addWidget(label('✧', 'muted'))
-        self.tip_title = label()
-        self.tip_title.setStyleSheet('font-size: 12px; font-weight: 550; color: #6a805c;')
-        tip_title.addWidget(self.tip_title, 1)
-        tip_layout.addLayout(tip_title)
-        self.tip_text = label('', 'muted')
-        self.tip_text.setWordWrap(True)
-        self.tip_text.setStyleSheet('font-size: 11px; color: #96a08e; line-height: 1.5;')
-        tip_layout.addWidget(self.tip_text)
-        side.addWidget(tip)
-        side.addSpacing(9)
-        bottom_side = QHBoxLayout()
-        self.local_label = label('', 'muted')
-        bottom_side.addWidget(label('◉', 'muted'))
-        bottom_side.addWidget(self.local_label, 1)
-        bottom_side.addWidget(button('', 'help', self.show_help, 'iconButton'))
-        side.addLayout(bottom_side)
         self.shell_splitter.addWidget(self.sidebar)
         right = QWidget(objectName='workspace')
         right.setMinimumWidth(640)
@@ -487,8 +468,6 @@ class MainWindow(QMainWindow):
         top_layout.setContentsMargins(28, 0, 23, 0)
         self.breadcrumb = label('', 'muted')
         top_layout.addWidget(self.breadcrumb, 1)
-        self.top_info = label('BASESKIFF  /  WORKSPACE', 'eyebrow')
-        top_layout.addWidget(self.top_info)
         self.command_palette_button = button('', 'search', self.show_command_palette, 'iconButton')
         top_layout.addWidget(self.command_palette_button)
         top_layout.addSpacing(12)
@@ -514,10 +493,8 @@ class MainWindow(QMainWindow):
         self.footer_dot.setStyleSheet('color: #75a67c; font-size: 8px;')
         footer_layout.addWidget(self.footer_dot)
         self.footer_status = label('', 'muted')
-        self.footer_status.setStyleSheet('font-size: 10px; color: #929c8d;')
         footer_layout.addWidget(self.footer_status, 1)
-        self.footer_detail = label('BaseSkiff 0.1.0', 'muted')
-        self.footer_detail.setStyleSheet('font-size: 10px; color: #a4ac9e;')
+        self.footer_detail = label('', 'muted')
         footer_layout.addWidget(self.footer_detail)
         self.tasks_button = button('', 'clock', self.show_tasks, 'textButton')
         footer_layout.addWidget(self.tasks_button)
@@ -620,8 +597,6 @@ class MainWindow(QMainWindow):
         self.delete_row_button.setVisible(not redis and not narrow)
         self.revert_table_button.setVisible(sql and not narrow)
         self.more_table_button.setVisible(True)
-        self.top_info.setVisible(self.width() >= 1280)
-        self.query_hint.setVisible(self.width() >= 1320)
         self.query_template_button.setVisible(self.width() >= 1320)
         for control in (self.run_current_button,self.format_sql_button,self.plan_button):
             control.setVisible(bool(self.current_connection and self.current_connection.kind in {'SQLite','MySQL','PostgreSQL','Oracle'}))
@@ -921,14 +896,13 @@ class MainWindow(QMainWindow):
     def _query_tab(self):
         page = QWidget()
         page_layout = layout(page, 0, 12)
+        page_layout.setContentsMargins(24, 12, 24, 0)
         tools = QHBoxLayout()
-        tools.setContentsMargins(0, 15, 0, 0)
-        self.query_hint = label('', 'muted')
-        tools.addWidget(self.query_hint, 1)
         self.query_template_button = button('', 'code', self.insert_query_template, 'textButton')
         tools.addWidget(self.query_template_button)
         self.sql_tools_button = button('SQL', 'settings', self.show_sql_tools, 'textButton')
         tools.addWidget(self.sql_tools_button)
+        tools.addStretch()
         self.run_current_button = button('', 'play', lambda:self.run_query(current_only=True), 'textButton')
         self.format_sql_button = button('', 'code', lambda:self.query_editor.format_sql(), 'textButton')
         self.plan_button = button('', 'tree', lambda:self.run_query(explain=True), 'textButton')
@@ -967,10 +941,8 @@ class MainWindow(QMainWindow):
 
     def _schema_tab(self):
         page = QWidget()
-        page_layout = layout(page, 0, 15)
-        self.schema_note = label('', 'muted')
-        self.schema_note.setContentsMargins(3, 16, 0, 0)
-        page_layout.addWidget(self.schema_note)
+        page_layout = layout(page)
+        page_layout.setContentsMargins(24, 12, 24, 0)
         self.schema_table = self._make_table()
         self.schema_table.verticalHeader().hide()
         page_layout.addWidget(self.schema_table, 1)
@@ -980,12 +952,8 @@ class MainWindow(QMainWindow):
         page = QWidget(objectName='page')
         page_layout = layout(page, 30, 20)
         title_row = QHBoxLayout()
-        texts = QVBoxLayout()
         self.overview_title = label('', 'heading')
-        self.overview_subtitle = label('', 'subheading')
-        texts.addWidget(self.overview_title)
-        texts.addWidget(self.overview_subtitle)
-        title_row.addLayout(texts, 1)
+        title_row.addWidget(self.overview_title, 1)
         self.new_connection_button = button('', 'plus', self.add_connection, 'primaryButton')
         title_row.addWidget(self.new_connection_button)
         page_layout.addLayout(title_row)
@@ -1009,8 +977,6 @@ class MainWindow(QMainWindow):
             self.stat_labels.append(caption)
             stats_row.addWidget(card)
         page_layout.addLayout(stats_row)
-        self.sources_heading = label('', 'eyebrow')
-        page_layout.addWidget(self.sources_heading)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self.connection_cards = QWidget(objectName='page')
@@ -1019,24 +985,14 @@ class MainWindow(QMainWindow):
         self.cards_layout.setSpacing(16)
         scroll.setWidget(self.connection_cards)
         page_layout.addWidget(scroll, 1)
-        supported = QFrame(objectName='tip')
-        supported_layout = layout(supported, 18, 7)
-        self.supported_label = label('', 'muted')
-        supported_layout.addWidget(self.supported_label)
-        supported_layout.addWidget(label('PostgreSQL     ·     MySQL     ·     SQLite     ·     MongoDB     ·     Redis     ·     Oracle', 'muted'))
-        page_layout.addWidget(supported)
         return page
 
     def _history_page(self):
         page = QWidget(objectName='page')
         page_layout = layout(page, 30, 18)
         row = QHBoxLayout()
-        texts = QVBoxLayout()
         self.history_title = label('', 'heading')
-        self.history_subtitle = label('', 'subheading')
-        texts.addWidget(self.history_title)
-        texts.addWidget(self.history_subtitle)
-        row.addLayout(texts, 1)
+        row.addWidget(self.history_title, 1)
         self.clear_history_button = button('', 'trash', self.clear_history, 'secondaryButton')
         row.addWidget(self.clear_history_button)
         page_layout.addLayout(row)
@@ -1077,10 +1033,7 @@ class MainWindow(QMainWindow):
         self.redis_key_search_button.setAccessibleName(self.t('搜索', 'Search'))
         self.redis_key_history_button.setText(self.t('搜索历史', 'Search history'))
         self.redis_key_history_button.setToolTip(self.t('搜索历史', 'Search history'))
-        self.tip_title.setText(self.t('为专注而设计', 'A little more flow'))
-        self.tip_text.setText(self.t('⌘ / Ctrl + Enter 运行查询\n⌘ / Ctrl + K 快速查找连接', '⌘ / Ctrl + Enter to run a query\n⌘ / Ctrl + K to find a connection'))
-        self.local_label.setText(self.t('本地工作空间', 'Local workspace'))
-        self.language_button.setText('中文  /  EN')
+        self.language_button.setText(self.t('EN', '中文'))
         self.language_button.setToolTip(self.t('Switch to English', '切换为中文'))
         self.help_button.setToolTip(self.t('使用帮助', 'Help & shortcuts'))
         self.data_search.setPlaceholderText(self.t('筛选当前数据表…', 'Filter table records…'))
@@ -1104,19 +1057,15 @@ class MainWindow(QMainWindow):
         self.run_button.setText(self.t('运行查询', 'Run query'))
         self.query_template_button.setText(self.t('插入示例', 'Insert example'))
         self.query_export_button.setText(self.t('导出结果', 'Export results'))
-        self.schema_note.setText(self.t('数据表字段、类型与约束。带钥匙标记的字段为主键。', 'Columns, types and constraints. A key identifies the primary key.'))
-        self.overview_title.setText(self.t('你的数据，井然有序。', 'All your data. A little calmer.'))
-        self.overview_subtitle.setText(self.t('连接、探索与管理数据库，让每一次操作都清晰可见。', 'Connect, explore and manage your databases in one thoughtful workspace.'))
+        self.overview_title.setText(self.t('数据源概览', 'Connection overview'))
         self.new_connection_button.setText(self.t('新建连接', 'New connection'))
         for item, text in zip(self.stat_labels, [self.t('数据源连接', 'Connections'), self.t('当前数据表', 'Tables in workspace'), self.t('已记录的操作', 'Recorded operations')]):
             item.setText(text)
-        self.sources_heading.setText(self.t('你的数据源', 'YOUR DATA SOURCES'))
-        self.supported_label.setText(self.t('一个轻巧的工作空间，连接你熟悉的数据源。', 'A lighter workspace for the databases you already love.'))
-        self.history_title.setText(self.t('每一步，都有迹可循。', 'Every query has a story.'))
-        self.history_subtitle.setText(self.t('查询、修改与执行结果，保存在本机，随时回顾。', 'Your queries, changes and results, saved locally for a clearer picture.'))
+        self.history_title.setText(self.t('操作历史', 'History'))
         self.history_search.setPlaceholderText(self.t('搜索语句或数据源…', 'Search queries or connections…'))
         self.history_detail.setPlaceholderText(self.t('选择一条记录查看完整语句', 'Select an operation to see the complete query'))
-        self.history_note.setText(self.t('双击记录可在编辑器中重新打开。历史可能包含查询中的敏感数据，可随时清空。', 'Double-click to reopen in the editor. History may contain sensitive query values; you can clear it at any time.'))
+        self.history_table.setToolTip(self.t('双击记录在编辑器中打开', 'Double-click to open in the editor'))
+        self.history_note.setText(self.t('历史保存在本机，可能包含敏感数据。', 'Local history may contain sensitive data.'))
         self.clear_history_button.setText(self.t('清空历史', 'Clear history'))
         self._update_table_tab_labels()
         self.update_context()
@@ -2769,7 +2718,7 @@ class MainWindow(QMainWindow):
                 self.populate_table(self.data_table, result, (page - 1) * page_size)
                 self.update_pager()
                 self.update_context()
-                self.footer_detail.setText(f'{result.elapsed_ms:.1f} ms  ·  {connection.kind}  ·  BaseSkiff 0.1.0')
+                self.footer_detail.setText(f'{result.elapsed_ms:.1f} ms  ·  {connection.kind}')
                 self.selection_changed()
         kwargs = dict(page=page, page_size=page_size, search=search, sort_column=sort_column,
                       descending=descending, where_clause=where_clause, order_by=order_by)
@@ -2811,7 +2760,7 @@ class MainWindow(QMainWindow):
                 self.redis_view.set_busy(state.identity in self._redis_writes)
                 self.current_result, self.total_rows = state.current_result, state.total_rows
                 self.populate_table(self.data_table, self.current_result)
-                self.footer_detail.setText(f'{snapshot.kind.upper()} · Redis · BaseSkiff 0.1.0')
+                self.footer_detail.setText(f'{snapshot.kind.upper()} · Redis')
                 self.update_context()
                 self.update_pager()
                 self.selection_changed()
@@ -3097,16 +3046,19 @@ class MainWindow(QMainWindow):
         self.run_button.setText(self.t('中断查询', 'Cancel query') if self._query_running else self.t('运行查询', 'Run query'))
         self.run_button.setIcon(icon('close' if self._query_running else 'play', '#ffffff', 16))
         self.run_button.setProperty('_query_running', self._query_running)
-        self.run_button.setToolTip(self.t('中断正在执行的查询', 'Interrupt the running query') if self._query_running else
-                                   self.t('执行当前选中语句或全文', 'Run the selected statement or the full editor'))
         self.export_button.setEnabled(bool(self.current_result.columns))
         self.sql_tools_button.setText((self._console_state().console_name or 'SQL') if self._console_state() else 'SQL')
-        self.query_hint.setText(self.t('⌘ / Ctrl + Enter 执行 · Shift + Enter 执行选中 · 最多返回 1,000 行',
-                                      '⌘ / Ctrl + Enter to run · Shift + Enter selection · Up to 1,000 rows'))
         if connection and connection.kind == 'MongoDB':
-            self.query_hint.setText(self.t('JSON 命令：find / insertOne / updateOne / deleteOne', 'JSON commands: find / insertOne / updateOne / deleteOne'))
+            hint = self.t('JSON 命令：find / insertOne / updateOne / deleteOne',
+                          'JSON commands: find / insertOne / updateOne / deleteOne')
         elif connection and connection.kind == 'Redis':
-            self.query_hint.setText(self.t('Redis 命令，例如 GET key 或 SET key value', 'Redis commands, such as GET key or SET key value'))
+            hint = self.t('Redis 命令，例如 GET key 或 SET key value', 'Redis commands, such as GET key or SET key value')
+        else:
+            hint = self.t(f'查询最多返回 {MAX_ROWS:,} 行', f'Queries return up to {MAX_ROWS:,} rows')
+        run_tip = self.t('执行选中语句或全文（⌘ / Ctrl + Enter 或 Shift + Enter）',
+                         'Run selection or full query (⌘ / Ctrl + Enter or Shift + Enter)')
+        self.run_button.setToolTip(self.t('中断正在执行的查询', 'Interrupt the running query')
+                                   if self._query_running else f'{run_tip}\n{hint}')
         self.connection_actions.setEnabled(connection is not None)
         self.commit_table_button.setText(self.t('提交', 'Commit') + (f' · {pending}' if pending else ''))
         self.change_summary_button.setText(self.t(f'{pending} 项待提交', f'{pending} pending'))
@@ -3116,7 +3068,7 @@ class MainWindow(QMainWindow):
         self.format_sql_button.setText(self.t('格式化', 'Format'))
         self.plan_button.setText(self.t('计划', 'Plan'))
         self.display_settings_button.setToolTip(self.t('设置', 'Settings'))
-        self.command_palette_button.setToolTip(self.t('打开命令面板', 'Open command palette'))
+        self.command_palette_button.setToolTip(self.t('命令面板（⌘ / Ctrl + K）', 'Command palette (⌘ / Ctrl + K)'))
         self.more_table_button.setToolTip(self.t('更多表格操作', 'More table actions'))
         self._decorate_pending_grid()
         self._update_table_tab_labels()
@@ -3132,7 +3084,12 @@ class MainWindow(QMainWindow):
         if not hasattr(self, 'schema_table'):
             return
         headers = [self.t('字段名称', 'Column'), self.t('数据类型', 'Type'), self.t('主键', 'Primary key'), self.t('允许为空', 'Nullable'), self.t('默认值', 'Default')]
-        rows = [{'name': c.name, 'type': c.data_type, 'pk': '⌁' if c.primary_key else '—', 'null': self.t('是', 'Yes') if c.nullable else self.t('否', 'No'), 'default': c.default} for c in self.columns]
+        yes, no = self.t('是', 'Yes'), self.t('否', 'No')
+        rows = [
+            {'name': column.name, 'type': column.data_type, 'pk': yes if column.primary_key else '—',
+             'null': yes if column.nullable else no, 'default': column.default}
+            for column in self.columns
+        ]
         result = QueryResult(columns=['name', 'type', 'pk', 'null', 'default'], rows=rows)
         self.populate_table(self.schema_table, result)
         self.schema_table.setHorizontalHeaderLabels(headers)
@@ -3714,15 +3671,16 @@ class MainWindow(QMainWindow):
 
     def test_dialog_connection(self, dialog, candidate):
         dialog.test_button.setEnabled(False)
-        dialog.test_status.setText(self.t('正在测试连接…', 'Testing connection…'))
+
         def done(result):
             if dialog.isVisible():
-                dialog.test_button.setEnabled(True)
-                dialog.test_status.setText(self.t('连接成功', 'Connection successful') + (f' · {result}' if result else ''))
+                message = self.t('连接成功', 'Connection successful') + (f' · {result}' if result else '')
+                dialog.set_test_result(True, message)
+
         def failed(message):
             if dialog.isVisible():
-                dialog.test_button.setEnabled(True)
-                dialog.test_status.setText(self.t('连接失败：', 'Connection failed: ') + message)
+                dialog.set_test_result(False, self.t('连接失败：', 'Connection failed: ') + message)
+
         self.submit(lambda: self.service.test_connection(candidate), done, failed)
 
     def tree_menu(self, point):
@@ -4522,9 +4480,6 @@ class MainWindow(QMainWindow):
         add_card.setMinimumHeight(180)
         add_layout.addStretch()
         add_layout.addWidget(button(self.t('连接新的数据源', 'Connect a new data source'), 'plus', self.add_connection, 'secondaryButton'))
-        text = label(self.t('让所有数据，各就其位。', 'Make room for your next idea.'), 'muted')
-        text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        add_layout.addWidget(text)
         add_layout.addStretch()
         n = len(self.connections)
         self.cards_layout.addWidget(add_card, n // 2, n % 2)
@@ -4613,9 +4568,14 @@ class MainWindow(QMainWindow):
         self.feedback_bar.show_message(message, error=True)
 
     def show_help(self):
-        QMessageBox.information(self, 'BaseSkiff', self.t(
-            'BaseSkiff 0.1.0\n一个轻巧、专注的数据库工作空间。\n\n• 点击左侧 + 创建连接，右键可编辑或移除。\n• 选中记录后点击工具栏编辑；选中多行后可批量删除。\n• 无主键的数据表通过查询编辑器修改。\n• 导出保存当前页或当前查询结果为 CSV。\n• ⌘ / Ctrl + Enter 执行查询；+ K 查找；+ N 新建连接。\n• 密码加密保存在本机，下次启动仍可使用。\n\nSQL：标准 SQL（单条语句）\nMongoDB：JSON 命令，例如 {"find": "users", "filter": {}}\nRedis：命令，例如 GET mykey\n\n本地示例数据可自由修改，不会连接外部服务器。',
-            'BaseSkiff 0.1.0\nA thoughtful workspace for your databases.\n\n• Use + to add a connection; right-click to edit or remove.\n• Select a record and click Edit in the toolbar; select several to delete.\n• Tables without a primary key can be changed in the query editor.\n• Export saves the current page or current query result as CSV.\n• ⌘ / Ctrl + Enter runs queries; + K finds; + N adds a connection.\n• Passwords are encrypted on this computer and remain available after restarting.\n\nSQL: standard SQL, one statement at a time\nMongoDB: JSON commands, e.g. {"find": "users", "filter": {}}\nRedis: commands, e.g. GET mykey\n\nThe local playground is yours to explore, with no external connection.'))
+        QMessageBox.information(self, f'BaseSkiff {__version__}', self.t(
+            '⌘ / Ctrl + K　命令面板\n⌘ / Ctrl + N　新建连接\n⌘ / Ctrl + Enter　运行查询\n\n'
+            '右键连接可编辑或移除。选中记录可编辑，多选可批量删除。无主键的表请用查询编辑器修改。\n\n'
+            'SQL　每次执行一条语句\nMongoDB　{"find": "users", "filter": {}}\nRedis　GET mykey',
+            '⌘ / Ctrl + K    Command palette\n⌘ / Ctrl + N    New connection\n⌘ / Ctrl + Enter    Run query\n\n'
+            'Right-click a connection to edit or remove it. Select one row to edit or several to delete. '
+            'Use the query editor for tables without a primary key.\n\n'
+            'SQL    One statement at a time\nMongoDB    {"find": "users", "filter": {}}\nRedis    GET mykey'))
 
     def closeEvent(self, event):
         for dialog in getattr(self, '_tool_dialogs', []):

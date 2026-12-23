@@ -126,20 +126,36 @@ struct FeedbackView: View {
       .onDisappear { task?.cancel() }
   }
 
+  private var screenshotLimits: String {
+    store.t("最多 3 张静态 PNG、JPEG 或 WebP，每张不超过 5 MiB。",
+            "Up to 3 still PNG, JPEG or WebP images, 5 MiB each.")
+  }
+
   private var form: some View {
     VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Spacer()
-        Text("\(draft.content.unicodeScalars.count) / 2000").foregroundStyle(.secondary)
-      }
-      TextEditor(text: $draft.content).frame(height: 106).padding(6)
+      TextEditor(text: $draft.content).frame(height: 120).padding(6)
         .background(.white, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.line))
+        .overlay(alignment: .topLeading) {
+          if draft.content.isEmpty {
+            Text(store.t("描述问题或建议…", "Describe a problem or suggestion…"))
+              .foregroundStyle(Color(nsColor: .placeholderTextColor))
+              .padding(.leading, 11).padding(.top, 6)
+              .allowsHitTesting(false).accessibilityHidden(true)
+          }
+        }
         .accessibilityLabel(store.t("反馈内容", "Feedback"))
-      TextField(store.t("联系邮箱（选填）", "Email for follow-up (optional)"), text: $draft.email)
-        .textFieldStyle(.roundedBorder)
-      Button(store.t("添加截图…", "Add screenshot…"), action: chooseImage)
-        .disabled(draft.images.count >= 3)
+      HStack {
+        let progress = draft.images.isEmpty ? "" : " (\(draft.images.count)/3)"
+        Button(store.t("添加截图", "Add screenshot") + progress + "…", action: chooseImage)
+          .disabled(draft.images.count >= 3).help(screenshotLimits)
+        Spacer()
+        if !draft.content.isEmpty {
+          let count = draft.content.unicodeScalars.count
+          Text("\(count) / 2000").monospacedDigit()
+            .foregroundStyle(count > 2000 ? Color.red : Color.secondary)
+        }
+      }
       if !draft.images.isEmpty {
         HStack(spacing: 16) {
           ForEach(draft.images) { image in
@@ -150,16 +166,14 @@ struct FeedbackView: View {
           }
         }
         Text(store.t(
-          "原图和校验副本保存在私有存储中。发布后的 WebP 截图可由任何持有链接的人查看。请先遮挡账号、密钥和个人信息。下架后，别人保存的副本仍可能存在。",
-          "Originals and verification copies stay private. Anyone with the link can view the published WebP. Hide accounts, keys and personal information first. Others may keep copies after removal."
+          "任何持有链接的人都能查看和保存已发布的截图。请先遮挡敏感信息。",
+          "Anyone with the link can view and save published screenshots. Hide sensitive information first."
         )).fixedSize(horizontal: false, vertical: true)
-        Toggle(store.t("我已检查截图，同意公开展示", "I checked the screenshots and agree to share them publicly"),
+        Toggle(store.t("我已检查截图，同意公开展示", "I agree to share these screenshots publicly"),
                isOn: $draft.confirmed)
       }
-      Text(store.t(
-        "最多 3 张静态 PNG、JPEG 或 WebP，每张 5 MiB。反馈提交至 api.feiwenchao.com，截图直传至 BaseSkiff 专属存储桶，保留 90 天。邮箱仅用于联系。",
-        "Up to 3 still PNG, JPEG or WebP images, 5 MiB each. Feedback goes to api.feiwenchao.com and images go directly to BaseSkiff’s private storage. Both are kept for 90 days. Email is only for follow-up."
-      )).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      TextField(store.t("联系邮箱（选填）", "Email for follow-up (optional)"), text: $draft.email)
+        .textFieldStyle(.roundedBorder)
     }
   }
 
@@ -186,6 +200,7 @@ struct FeedbackView: View {
 
   private func chooseImage() {
     let panel = NSOpenPanel()
+    panel.message = screenshotLimits
     panel.allowedContentTypes = [.png, .jpeg, .webP]
     panel.canChooseDirectories = false
     if panel.runModal() == .OK, let url = panel.url {

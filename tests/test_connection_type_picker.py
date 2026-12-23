@@ -50,8 +50,10 @@ def test_picker_translates_controls_and_has_named_choices(qtbot, language, title
     assert dialog.windowTitle() == title
     assert dialog.cancel_button.text() == cancel
     for kind, button in dialog.kind_buttons.items():
+        assert button.text() == kind
         assert button.accessibleName() == kind
         assert button.accessibleDescription()
+        assert button.toolTip() == button.accessibleDescription()
         assert not button.icon().isNull()
 
 

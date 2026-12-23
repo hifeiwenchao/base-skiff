@@ -10,7 +10,7 @@ QLabel { background: transparent; }
 QLabel#brand { font-size: 22px; font-weight: 700; letter-spacing: -0.8px; color: #244f3f; }
 QLabel#eyebrow { color: #64736a; font-size: 10px; font-weight: 600; letter-spacing: 1.6px; }
 QLabel#heading { color: #25392f; font-size: 26px; font-weight: 650; letter-spacing: -0.7px; }
-QLabel#subheading, QLabel#muted { color: #64736a; font-size: 12px; }
+QLabel#muted { color: #64736a; font-size: 12px; }
 QLabel#dialogTitle { color: #25392f; font-size: 23px; font-weight: 650; }
 QLabel#fieldLabel { color: #536158; font-size: 12px; font-weight: 550; }
 QLabel#badge { color: #47735c; background: #edf5ef; border: 1px solid #dceade; border-radius: 5px; padding: 3px 8px; font-size: 11px; }
@@ -31,7 +31,7 @@ QPushButton#navButton:hover { background: #eaf0e8; }
 QPushButton#navButton[active="true"] { background: #e4eee3; color: #38674e; font-weight: 600; }
 QPushButton#iconButton { background: transparent; border: none; padding: 5px; border-radius: 5px; }
 QPushButton#iconButton:hover { background: #edf3eb; }
-QPushButton#textButton { background: transparent; border: none; color: #6c8372; padding: 5px 3px; }
+QPushButton#textButton, QToolButton#textButton { background: transparent; border: none; color: #6c8372; padding: 5px 3px; }
 QLineEdit, QSpinBox, QComboBox { background: #ffffff; border: 1px solid #e0e6df; border-radius: 6px; padding: 8px 11px; min-height: 17px; selection-background-color: #d9e9db; }
 QSpinBox::up-button, QSpinBox::down-button { subcontrol-origin: border; width: 0px; height: 0px; }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus { border: 1px solid #397b60; }
@@ -70,7 +70,6 @@ QScrollBar::handle:horizontal { background: #d5ded2; border-radius: 3px; min-wid
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QScrollArea { border: none; background: transparent; }
 QFrame#card { background: #ffffff; border: 1px solid #e2e9df; border-radius: 9px; }
-QFrame#tip { background: #f3f7ef; border: 1px solid #e3ebdc; border-radius: 7px; }
 QFrame#inspector { background: #fcfdfb; border-left: 1px solid #e4eae1; }
 QSplitter::handle { background: #e7ede3; height: 1px; width: 1px; }
 QSplitter#workspaceSplitter::handle:horizontal { background: #f2f5ef; width: 6px; }

@@ -267,6 +267,7 @@ struct TabWorkspace: View {
           runToken += 1
         }.buttonStyle(SkiffButtonStyle(primary: true)).disabled(
           tab.busy || documents.busy || !tab.consoleLoaded)
+          .help(store.t("运行查询（⌘Enter 或 ⇧Enter）", "Run query (⌘Enter or ⇧Enter)"))
         if tab.busy {
           ProgressView().controlSize(.small)
           Button(store.t("中断查询", "Stop query")) { Task { await store.cancel(tab) } }.buttonStyle(
@@ -294,7 +295,6 @@ struct TabWorkspace: View {
             tab.busy || documents.busy || !tab.consoleLoaded)
         }
         Spacer()
-        Text("⌘Enter / ⇧Enter").font(.system(size: 10)).foregroundStyle(Color.muted)
         Menu {
           Button(store.t("打开 SQL 文件…", "Open SQL file…")) { openSQL() }
           Button(store.t("保存 SQL 文件…", "Save SQL file…")) { saveSQL() }
@@ -401,6 +401,7 @@ struct TabWorkspace: View {
             text(documents.documents[index]["document_id"]))
         }
       }.labelsHidden().frame(maxWidth: 280)
+        .help(store.t("自动保存在本机", "Saved automatically on this Mac"))
       Button {
         Task { await documents.create(store: store, tab: tab) }
       } label: {
@@ -418,8 +419,6 @@ struct TabWorkspace: View {
       }
       if documents.busy { ProgressView().controlSize(.small) }
       Spacer()
-      Text(store.t("自动保存在本机", "Saved automatically on this Mac")).font(.system(size: 10))
-        .foregroundStyle(Color.muted)
     }.disabled(documents.busy || tab.busy || !tab.consoleLoaded).buttonStyle(.borderless).padding(
       .horizontal, 18
     ).frame(height: 38).background(Color.sidebar.opacity(0.45)).overlay(alignment: .bottom) {

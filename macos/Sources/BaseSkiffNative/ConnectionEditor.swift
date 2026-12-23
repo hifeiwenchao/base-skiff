@@ -60,6 +60,9 @@ struct ConnectionEditor: View {
   }
   private var kind: String { draft["kind"]?.string ?? "PostgreSQL" }
   private func t(_ zh: String, _ en: String) -> String { store.t(zh, en) }
+  private var savedSecretPrompt: Text? {
+    existing == nil ? nil : Text(t("留空保留已保存的值", "Leave blank to keep saved value"))
+  }
   private func binding(_ key: String) -> Binding<String> {
     Binding(
       get: { draft[key]?.displayText ?? "" },
@@ -79,19 +82,13 @@ struct ConnectionEditor: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        VStack(alignment: .leading, spacing: 5) {
-          Text(
-            choosingType
-              ? t("选择数据库类型", "Choose database type")
-              : existing == nil ? t("新建连接", "New connection") : t("编辑连接", "Edit connection")
-          ).font(.title2.weight(.semibold))
-          Text(choosingType ? t("选择要连接的数据库", "Select the database you want to connect to") : kind)
-            .foregroundStyle(.secondary)
-        }
+        Text(
+          choosingType
+            ? t("选择数据库类型", "Choose database type")
+            : existing == nil ? t("新建连接", "New connection") : t("编辑连接", "Edit connection")
+        ).font(.title2.weight(.semibold))
         Spacer()
-        Image(systemName: choosingType ? "externaldrive.connected.to.line.below" : "network").font(
-          .system(size: 27)
-        ).foregroundStyle(Color(red: 0.36, green: 0.49, blue: 0.39))
+        if !choosingType { Text(kind).font(.headline).foregroundStyle(.secondary) }
       }.padding(24)
       Divider()
       if choosingType {
@@ -130,7 +127,7 @@ struct ConnectionEditor: View {
         }
       }.padding(20)
     }
-    .frame(width: 800, height: 650)
+    .frame(width: choosingType ? 600 : 800, height: choosingType ? 420 : 650)
     .background(Color(red: 0.985, green: 0.98, blue: 0.96))
     .tint(Color(red: 0.36, green: 0.49, blue: 0.39))
   }
@@ -154,14 +151,11 @@ struct ConnectionEditor: View {
           }.padding(20).frame(maxWidth: .infinity, minHeight: 57)
         }.buttonStyle(.bordered).accessibilityLabel(value)
       }
-    }.padding(30).frame(maxHeight: .infinity)
+    }.padding(.horizontal, 24).frame(maxHeight: .infinity)
   }
   private var databaseForm: some View {
     Form {
       Section {
-        LabeledContent(t("数据库类型", "Database type")) {
-          Text(kind).frame(maxWidth: .infinity, alignment: .leading)
-        }
         TextField(t("连接名称", "Connection name"), text: binding("name"))
         TextField(t("分组", "Group"), text: binding("group"))
       }
@@ -179,12 +173,8 @@ struct ConnectionEditor: View {
           TextField(
             kind == "Redis" ? t("用户名（可选）", "Username (optional)") : t("用户名", "Username"),
             text: binding("username"))
-          SecureField(t("密码", "Password"), text: binding("password"))
-          if existing != nil {
-            Text(t("密码留空将保留已保存的密码。", "Leave the password blank to keep the saved password.")).font(
-              .caption
-            ).foregroundStyle(.secondary)
-          }
+          SecureField(t("密码", "Password"), text: binding("password"), prompt: savedSecretPrompt)
+            .help(t("密码加密保存在本机。", "Passwords are encrypted on this Mac."))
           if kind == "Redis" {
             Picker(t("连接模式", "Connection mode"), selection: binding("redis_mode")) {
               Text("Standalone").tag("standalone")
@@ -210,18 +200,12 @@ struct ConnectionEditor: View {
               TextField(t("主服务名", "Master service name"), text: binding("redis_sentinel_master"))
               TextField(
                 t("Sentinel 用户名", "Sentinel username"), text: binding("redis_sentinel_username"))
-              SecureField(
-                t("Sentinel 密码（留空保留）", "Sentinel password (blank keeps saved)"),
-                text: binding("redis_sentinel_password"))
+              SecureField(t("Sentinel 密码", "Sentinel password"),
+                          text: binding("redis_sentinel_password"), prompt: savedSecretPrompt)
               Toggle(t("Sentinel TLS", "Sentinel TLS"), isOn: flag("redis_sentinel_ssl"))
             }
-            TextField(t("键分隔符", "Key separator"), text: binding("redis_separator"))
-            Text(
-              t(
-                "默认使用 : 分组；留空平铺显示。数据库在侧栏选择。",
-                "Use : to group keys, or leave empty for a flat list. Select the database in the sidebar."
-              )
-            ).font(.caption).foregroundStyle(.secondary)
+            TextField(t("键分隔符", "Key separator"), text: binding("redis_separator"),
+                      prompt: Text(t("留空平铺显示", "Leave blank for a flat list")))
           }
           Toggle(t("启用 TLS", "Enable TLS"), isOn: flag("ssl"))
           if draft["ssl"]?.bool == true && kind == "PostgreSQL" {
@@ -244,12 +228,8 @@ struct ConnectionEditor: View {
     Form {
       Section {
         Toggle(t("启用 SSH 隧道", "Enable SSH tunnel"), isOn: flag("ssh_enabled"))
-        Text(
-          t(
-            "数据库主机和端口由 SSH 服务器访问。本地转发端口自动分配。",
-            "The SSH server reaches the database host and port. A local forwarding port is allocated automatically."
-          )
-        ).font(.caption).foregroundStyle(.secondary)
+          .help(t("数据库主机和端口由 SSH 服务器访问，本地端口自动分配。",
+                  "The SSH server connects to the database. A local port is assigned automatically."))
       }
       Section {
         TextField(t("SSH 主机", "SSH host"), text: binding("ssh_host"))
@@ -261,22 +241,17 @@ struct ConnectionEditor: View {
           Text("SSH Agent").tag("agent")
         }
         if draft["ssh_auth_method"]?.string == "password" {
-          SecureField(t("SSH 密码", "SSH password"), text: binding("ssh_password"))
+          SecureField(t("SSH 密码", "SSH password"), text: binding("ssh_password"),
+                      prompt: savedSecretPrompt)
         } else if draft["ssh_auth_method"]?.string == "key" {
           fileField(t("私钥文件", "Private key file"), key: "ssh_private_key")
-          SecureField(t("私钥口令", "Key passphrase"), text: binding("ssh_passphrase"))
-        } else {
+          SecureField(t("私钥口令", "Key passphrase"), text: binding("ssh_passphrase"),
+                      prompt: savedSecretPrompt)
+        } else if draft["ssh_enabled"]?.bool == true {
           Text(
             t(
               "使用当前进程可访问的 SSH Agent，不自动读取默认私钥。",
               "Uses the SSH Agent available to this process without trying default private key files."
-            )
-          ).font(.caption).foregroundStyle(.secondary)
-        }
-        if existing != nil {
-          Text(
-            t(
-              "密码与私钥口令留空将保留本机已保存的值。", "Blank passwords and key passphrases keep their saved values."
             )
           ).font(.caption).foregroundStyle(.secondary)
         }
@@ -286,12 +261,14 @@ struct ConnectionEditor: View {
           t("SHA256 主机指纹", "SHA256 host fingerprint"), text: binding("ssh_host_key"),
           prompt: Text("SHA256:…"))
         fileField("known_hosts", key: "ssh_known_hosts")
-        Text(
-          t(
-            "留空使用 ~/.ssh/known_hosts。填写指纹时以指纹为准；未知或不匹配的主机将被拒绝。",
-            "Uses ~/.ssh/known_hosts when empty. A supplied fingerprint takes precedence; unknown or mismatched hosts are rejected."
-          )
-        ).font(.caption).foregroundStyle(.secondary)
+        if draft["ssh_enabled"]?.bool == true {
+          Text(
+            t(
+              "留空使用 ~/.ssh/known_hosts。填写指纹时以指纹为准；未知或不匹配的主机将被拒绝。",
+              "Uses ~/.ssh/known_hosts when empty. A supplied fingerprint takes precedence; unknown or mismatched hosts are rejected."
+            )
+          ).font(.caption).foregroundStyle(.secondary)
+        }
       }.disabled(draft["ssh_enabled"]?.bool != true)
     }.formStyle(.grouped).scrollContentBackground(.hidden)
   }

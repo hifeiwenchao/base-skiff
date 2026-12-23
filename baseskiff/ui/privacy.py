@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QScrollArea,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -53,7 +54,7 @@ class PrivacyDialog(QDialog):
         self.telemetry = telemetry
         self.t = t = parent.t
         self.setWindowTitle(t('隐私与诊断', 'Privacy and diagnostics'))
-        fit_dialog(self, 540, 390)
+        fit_dialog(self, 540, 270)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 18, 20, 16)
         scroll = QScrollArea()
@@ -64,7 +65,7 @@ class PrivacyDialog(QDialog):
         scroll.setWidget(content)
         content.setAutoFillBackground(False)
         form = QVBoxLayout(content)
-        form.setContentsMargins(2, 2, 12, 6)
+        form.setContentsMargins(2, 2, 4, 6)
         form.setSpacing(8)
 
         def detail(zh, en):
@@ -85,27 +86,51 @@ class PrivacyDialog(QDialog):
                                  'Could not read privacy settings. Check local storage and try again.'))
             self.error.show()
         form.addWidget(QLabel(t('启动统计', 'Startup statistics')))
-        detail('每次成功启动时自动上报，用于统计安装量、启动次数和活跃情况。启动明细保留 30 天，安装和每日活跃记录长期保留。',
-               'Successful launches are reported automatically to count installations, launches and activity. '
-               'Launch details are kept for 30 days. Installation and daily activity records are retained long term.')
+        detail('应用启动成功后自动上报，用于统计安装量、启动次数和活跃情况。',
+               'BaseSkiff automatically reports successful launches to measure installs and activity.')
         form.addSpacing(6)
         self.original = current.get('crashes', False)
         self.crashes = QCheckBox(t('允许自动发送崩溃与异常报告', 'Automatically send crash and error reports'))
         self.crashes.setChecked(self.original)
         form.addWidget(self.crashes)
-        detail('本机最多暂存 7 天的脱敏报告。允许后会补发有效报告，包含严重程度、异常类型、应用代码位置和运行时版本。'
-               '服务端保留明细 30 天，长期保留问题汇总。',
-               'Sanitized reports stay on this device for up to 7 days. Allowing sends pending reports with '
-               'severity, error type, app code locations and runtime version. The server keeps details for '
-               '30 days and issue totals long term.')
-        detail('关闭并保存会清除当前待发报告，30 天内不再询问。你可以随时重新允许。两端共用同一数据目录时共享此选择。',
-               'Turn off and save to clear pending reports and pause prompts for 30 days. '
-               'You can allow sending anytime. Both editions share this choice in the same data directory.')
-        form.addSpacing(6)
-        detail('统计与诊断会向 api.feiwenchao.com 发送随机安装和事件编号、时间、应用版本、系统版本和处理器架构。'
-               '报告会排除 SQL、查询结果、路径和凭据。',
-               'Reports send random installation and event IDs, time, app and OS versions and architecture '
-               'to api.feiwenchao.com. These reports exclude SQL, results, paths and credentials.')
+        detail('开启后会补发本机近 7 天的脱敏报告。关闭并保存会清除待发报告，30 天内不再询问。',
+               'Enabling sends pending reports from the last 7 days. Turning it off and saving clears '
+               'pending reports and pauses prompts for 30 days.')
+        detail('统计和诊断不含 SQL、查询结果、路径或凭据。',
+               'Statistics and diagnostics exclude SQL, results, paths and credentials.')
+        self.disclosure = QToolButton(objectName='textButton')
+        self.disclosure.setText(t('数据与保留期限', 'Data and retention'))
+        self.disclosure.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.disclosure.setArrowType(Qt.ArrowType.RightArrow)
+        self.disclosure.setCheckable(True)
+        form.addWidget(self.disclosure, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.details = QLabel(t(
+            '统计和诊断会向 api.feiwenchao.com 发送随机安装和事件编号、时间、应用和系统版本、处理器架构。'
+            '诊断还包含严重程度、异常类型、应用代码位置和运行时版本。\n\n'
+            '本机暂存报告最多 7 天，共用数据目录的客户端共享此设置。服务端保留启动和诊断明细 30 天，'
+            '长期保留安装记录、每日活跃记录和问题汇总。\n\n'
+            '反馈提交至 api.feiwenchao.com，邮箱仅用于联系。截图直传至 BaseSkiff 私有存储，'
+            '仅发布后的 WebP 可通过链接查看。反馈和截图保留 90 天，已保存的副本无法收回。',
+            'Statistics and diagnostics send random installation and event IDs, time, app and OS versions '
+            'and architecture to api.feiwenchao.com. Diagnostics also include severity, error type, '
+            'app code locations and runtime version.\n\n'
+            'Reports stay on this device for up to 7 days. Clients using the same data folder share this '
+            'setting. The server keeps launch and diagnostic details for 30 days and retains installation '
+            'records, daily activity and issue totals long term.\n\n'
+            'Feedback goes to api.feiwenchao.com. Email is for follow-up only. Screenshots go directly to '
+            'private BaseSkiff storage. Anyone with the link can view the published WebP. Feedback and '
+            'screenshots are kept for 90 days. Saved copies cannot be recalled.'))
+        self.details.setWordWrap(True)
+        self.details.hide()
+        form.addWidget(self.details)
+
+        def show_details(expanded):
+            self.disclosure.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+            self.details.setVisible(expanded)
+            height = self.height() - scroll.height() + form.heightForWidth(scroll.viewport().width())
+            fit_dialog(self, self.width(), max(270, height))
+
+        self.disclosure.toggled.connect(show_details)
         form.addStretch()
         outer.addWidget(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)

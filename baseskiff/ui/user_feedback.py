@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -38,7 +39,7 @@ class FeedbackDialog(QDialog):
         self.busy = False
         self.conflict = False
         self.setWindowTitle(t('意见反馈', 'Send feedback'))
-        fit_dialog(self, 560, 460)
+        fit_dialog(self, 520, 320)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(12)
@@ -49,50 +50,44 @@ class FeedbackDialog(QDialog):
         self.form.setAutoFillBackground(False)
         outer.addWidget(self.scroll)
         layout = QVBoxLayout(self.form)
-        layout.setContentsMargins(2, 2, 10, 6)
-        layout.setSpacing(9)
-        line = QHBoxLayout()
-        line.addStretch()
-        self.counter = QLabel()
-        self.counter.setObjectName('muted')
-        line.addWidget(self.counter)
-        layout.addLayout(line)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
         self.content = QPlainTextEdit()
-        self.content.setPlaceholderText(t('遇到了什么问题，或有什么改进建议？',
-                                          'What happened, or what could we improve?'))
+        self.content.setAccessibleName(t('反馈内容', 'Feedback'))
+        self.content.setPlaceholderText(t('描述问题或建议…', 'Describe a problem or suggestion…'))
+        self.content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.content.setMinimumHeight(110)
-        self.content.setMaximumHeight(170)
         self.content.setTabChangesFocus(True)
         self.content.textChanged.connect(self._refresh)
-        layout.addWidget(self.content)
-        self.email = QLineEdit()
-        self.email.setPlaceholderText(t('联系邮箱（选填）', 'Email for follow-up (optional)'))
-        layout.addWidget(self.email)
-        self.add = QPushButton(t('添加截图…', 'Add screenshot…'))
+        layout.addWidget(self.content, 1)
+        attachments = QHBoxLayout()
+        self.add = QPushButton()
+        self.add.setToolTip(t('最多 3 张静态 PNG、JPEG 或 WebP，每张不超过 5 MiB。',
+                              'Up to 3 still PNG, JPEG or WebP images, 5 MiB each.'))
+        self.add.setAccessibleDescription(self.add.toolTip())
         self.add.setAutoDefault(False)
         self.add.clicked.connect(self._choose)
-        layout.addWidget(self.add, alignment=Qt.AlignmentFlag.AlignLeft)
+        attachments.addWidget(self.add)
+        attachments.addStretch()
+        self.counter = QLabel()
+        self.counter.setObjectName('muted')
+        attachments.addWidget(self.counter)
+        layout.addLayout(attachments)
         self.previews = QHBoxLayout()
+        self.previews.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.previews.setSpacing(16)
         layout.addLayout(self.previews)
         self.notice = QLabel(t(
-            '原图和校验副本保存在私有存储中。发布后的 WebP 截图可由任何持有链接的人查看。请先遮挡账号、密钥和个人信息。'
-            '下架后，别人保存的副本仍可能存在。',
-            'Originals and verification copies stay private. Anyone with the link can view the published WebP. '
-            'Hide accounts, keys and personal information first. Others may keep copies after removal.'))
+            '任何持有链接的人都能查看和保存已发布的截图。请先遮挡敏感信息。',
+            'Anyone with the link can view and save published screenshots. Hide sensitive information first.'))
         self.notice.setWordWrap(True)
         layout.addWidget(self.notice)
         self.confirm = QCheckBox(t('我已检查截图，同意公开展示', 'I agree to share these screenshots publicly'))
         self.confirm.toggled.connect(self._refresh)
         layout.addWidget(self.confirm)
-        note = QLabel(t('最多 3 张静态 PNG、JPEG 或 WebP，每张 5 MiB。反馈提交至 api.feiwenchao.com，'
-                        '截图直传至 BaseSkiff 专属存储桶，保留 90 天。邮箱仅用于联系。',
-                        'Up to 3 still PNG, JPEG or WebP images, 5 MiB each. Feedback goes to api.feiwenchao.com '
-                        'and images go directly to BaseSkiff’s private storage. Both are kept for 90 days. '
-                        'Email is only for follow-up.'))
-        note.setObjectName('muted')
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
+        self.email = QLineEdit()
+        self.email.setPlaceholderText(t('联系邮箱（选填）', 'Email for follow-up (optional)'))
+        layout.addWidget(self.email)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.hide()
@@ -118,20 +113,25 @@ class FeedbackDialog(QDialog):
 
     def _refresh(self):
         content = self.content.toPlainText()
-        self.counter.setText(f'{len(content)} / 2000')
+        count = len(content)
+        self.counter.setText(f'{count} / 2000' if count else '')
+        self.counter.setStyleSheet('color: #b24940;' if count > 2000 else '')
         self.form.setEnabled(not self.busy and not self.submission and not self.conflict)
+        progress = f' ({len(self.images)}/3)' if self.images else ''
+        self.add.setText(self.t('添加截图', 'Add screenshot') + progress + '…')
         self.add.setEnabled(len(self.images) < 3)
         self.notice.setVisible(bool(self.images))
         self.confirm.setVisible(bool(self.images))
-        ready = (content.strip() or self.images) and len(content) <= 2000
+        ready = (content.strip() or self.images) and count <= 2000
         confirmed = not self.images or self.confirm.isChecked()
         self.send.setEnabled(bool(ready and confirmed and not self.busy and not self.conflict))
         self.send.setText(self.t('重试提交', 'Retry submission') if self.submission
                           else self.t('提交反馈', 'Send feedback'))
 
     def _choose(self):
-        path, _ = QFileDialog.getOpenFileName(self, self.t('选择截图', 'Choose screenshot'), '',
-                                               'PNG, JPEG, WebP (*.png *.jpg *.jpeg *.webp)')
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.t('选择截图（每张最多 5 MiB）', 'Choose screenshot (5 MiB max)'), '',
+            'PNG, JPEG, WebP (*.png *.jpg *.jpeg *.webp)')
         if path:
             self.add_image(path)
 
@@ -140,17 +140,20 @@ class FeedbackDialog(QDialog):
                   partial(self._preview, path))
 
     def _preview(self, path, result):
+        if not self.images:
+            self._compact_height = self.height()
+            fit_dialog(self, self.width(), max(self.height(), 510))
         self.images.append(({'path': path, 'digest': result['digest']}, result['thumbnail']))
         self._show_images()
 
     def remove_image(self, index):
         self.images.pop(index)
         self._show_images()
+        if not self.images:
+            fit_dialog(self, self.width(), self._compact_height)
 
     def _show_images(self):
         self.confirm.setChecked(False)
-        if len(self.images) == 1:
-            fit_dialog(self, self.width(), max(self.height(), 610))
         while self.previews.count():
             card = self.previews.takeAt(0).widget()
             card.hide()
@@ -162,6 +165,8 @@ class FeedbackDialog(QDialog):
             pixmap = QPixmap()
             pixmap.loadFromData(thumbnail)
             label = QLabel()
+            label.setFixedSize(110, 64)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setPixmap(pixmap.scaled(110, 64, Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
             layout.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)

@@ -81,6 +81,11 @@ def test_qt_settings_control_only_crashes_and_are_cancelable_and_shared(qtbot, t
         shown.append(dialog.windowTitle())
         try:
             assert dialog.findChildren(QCheckBox) == [dialog.crashes]
+            assert not dialog.details.isVisible()
+            dialog.disclosure.click()
+            assert dialog.details.isVisible() and '90' in dialog.details.text()
+            dialog.disclosure.click()
+            assert not dialog.details.isVisible()
             assert not dialog.crashes.isChecked()
             dialog.crashes.click()
             dialog.accept()

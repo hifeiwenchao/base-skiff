@@ -83,15 +83,18 @@ class ConnectionDialog(QDialog):
         self._result_connection: Connection | None = None
         self.setObjectName("connectionDialog")
         self.setWindowTitle(self.tr("edit_connection" if connection else "new_connection"))
-        fit_dialog(self, 650, 650, 540)
+        height = {"SQLite": 440, "Redis": 710}.get(self._original.kind, 650)
+        fit_dialog(self, 650, height, 540)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 25, 28, 24)
         layout.setSpacing(15)
-        layout.addWidget(_label(self.windowTitle(), "dialogTitle"))
-        subtitle = _label(self.tr("connection_hint"), "muted")
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
+        heading = QHBoxLayout()
+        heading.addWidget(_label(self.windowTitle(), "dialogTitle"), 1)
+        self.kind_label = _label(self._original.kind)
+        self.kind_label.setAccessibleDescription(self.tr("database_type"))
+        heading.addWidget(self.kind_label)
+        layout.addLayout(heading)
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("connectionTabs")
@@ -107,9 +110,6 @@ class ConnectionDialog(QDialog):
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.name_edit = QLineEdit(self._original.name)
         self.name_edit.setPlaceholderText(self.tr("connection_name_placeholder"))
-        self.kind_label = _label(self._original.kind)
-        self.kind_label.setMinimumHeight(33)
-        self.kind_label.setTextFormat(Qt.TextFormat.PlainText)
         self.host_edit = QLineEdit(self._original.host)
         self.port_spin = PortSpinBox()
         self.port_spin.setRange(1, 65535)
@@ -127,6 +127,7 @@ class ConnectionDialog(QDialog):
         self.username_edit = QLineEdit(self._original.username)
         self.password_edit = QLineEdit(self._original.password)
         self.password_edit.setEchoMode(QLineEdit.Password)
+        self.password_edit.setToolTip(self.tr("connection_security"))
         self.password_edit.setClearButtonEnabled(True)
         self.path_edit = QLineEdit(self._original.path)
         self.path_edit.setPlaceholderText("/path/to/database.sqlite3")
@@ -162,15 +163,14 @@ class ConnectionDialog(QDialog):
             widget.setObjectName(f"connection_{key}")
             if isinstance(widget, QLineEdit):
                 widget.setMinimumHeight(33)
-        for key, widget in (("name", self.name_edit), ("database_type", self.kind_label),
-                            ("path", self.path_row), ("host", self.host_edit),
+        self.form.addRow(_label(self.tr("name")), self.name_edit)
+        self._build_redis_routing_fields(language)
+        for key, widget in (("path", self.path_row), ("host", self.host_edit),
                             ("port", self.port_spin), ("database", self.database_edit),
                             ("redis_separator", self.redis_separator_row),
                             ("username", self.username_edit), ("password", self.password_edit),
                             ("group", self.group_edit)):
             self.form.addRow(_label(self.tr(key)), widget)
-            if key == "database_type":
-                self._build_redis_routing_fields(language)
         self.form.addRow("", self.ssl_check)
         self.form.addRow(_label("查询超时" if language == 'zh' else "Query timeout"), self.timeout_spin)
         self.form.addRow("", self.read_only_check)
@@ -182,15 +182,13 @@ class ConnectionDialog(QDialog):
         self.tabs.addTab(database_scroll, self.tr("database"))
         self._build_ssh_tab()
         layout.addWidget(self.tabs, 1)
-        security = _label(self.tr("connection_security"), "muted")
-        security.setWordWrap(True)
-        layout.addWidget(security)
         self.error_label = _label("", "error")
         self.error_label.setWordWrap(True)
         self.error_label.hide()
         layout.addWidget(self.error_label)
         self.test_status = _label("", "muted")
         self.test_status.setWordWrap(True)
+        self.test_status.hide()
         layout.addWidget(self.test_status)
 
         footer = QHBoxLayout()
@@ -399,6 +397,8 @@ class ConnectionDialog(QDialog):
         self.ssh_sqlite_hint.setVisible(sqlite)
         enabled = self.ssh_enabled_check.isChecked() and not sqlite
         self.ssh_fields_container.setEnabled(enabled)
+        self.ssh_hint.setVisible(enabled)
+        self.ssh_trust_hint.setVisible(enabled)
         self.database_ssh_hint.setVisible(enabled)
         method = self.ssh_auth_combo.currentData()
         self.ssh_form.setRowVisible(self.ssh_password_edit, method == "password")
@@ -538,6 +538,7 @@ class ConnectionDialog(QDialog):
         return connection
 
     def _show_error(self, error: Exception) -> None:
+        self.test_status.hide()
         self.error_label.setText(str(error))
         self.error_label.show()
 
@@ -549,11 +550,13 @@ class ConnectionDialog(QDialog):
             return
         self.error_label.hide()
         self.test_status.setText(self.tr("testing"))
+        self.test_status.show()
         self.test_requested.emit(connection)
 
     def set_test_result(self, success: bool, message: str = "") -> None:
         self.test_button.setEnabled(True)
         self.test_status.setText(message or self.tr("test_success" if success else "connection_failed"))
+        self.test_status.show()
 
     def result_connection(self) -> Connection:
         return replace(self._result_connection) if self._result_connection else self.current_connection()
@@ -590,9 +593,6 @@ class RowDialog(QDialog):
         layout.setContentsMargins(26, 24, 26, 22)
         layout.setSpacing(14)
         layout.addWidget(_label(self.windowTitle(), "dialogTitle"))
-        hint = _label(self.tr("row_editor_hint"), "muted")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -627,6 +627,7 @@ class RowDialog(QDialog):
             if locked:
                 field.setToolTip(self.tr("primary_key_locked"))
             null_check = QCheckBox(self.tr("null"))
+            null_check.setToolTip(self.tr("null_hint"))
             null_check.setObjectName(f"null_{column.name}")
             null_check.setAccessibleName(f"{column.name} NULL")
             initial_null = column.nullable and value is None and (
@@ -815,10 +816,6 @@ class RedisKeyDialog(QDialog):
         layout.setContentsMargins(26, 24, 26, 22)
         layout.setSpacing(14)
         layout.addWidget(_label(self.windowTitle(), 'dialogTitle'))
-        hint = _label(self._text('选择类型后按对应结构填写值，可选设置 TTL。',
-                                 'Choose a type, fill its structured value, and optionally set a TTL.'), 'muted')
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
 
         form = QFormLayout()
         form.setVerticalSpacing(13)

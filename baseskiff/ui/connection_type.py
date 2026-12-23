@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from baseskiff.i18n import Translator
 from baseskiff.models import DATABASE_COLORS, DATABASE_TYPES
+from baseskiff.ui.dialog_layout import fit_dialog
 from baseskiff.ui.icons import icon
 from baseskiff.ui.theme import STYLE
 
@@ -46,8 +47,7 @@ class ConnectionTypeDialog(QDialog):
         self.setObjectName('connectionTypeDialog')
         self.setWindowTitle(self.tr('choose_database_type'))
         self.setStyleSheet(STYLE + _PICKER_STYLE)
-        self.setMinimumWidth(590)
-        self.resize(650, 470)
+        fit_dialog(self, 560, 360, 480)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 25, 28, 24)
@@ -56,12 +56,6 @@ class ConnectionTypeDialog(QDialog):
         title.setObjectName('dialogTitle')
         title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         outer.addWidget(title)
-        subtitle = QLabel(self.tr('choose_database_type_hint'))
-        subtitle.setObjectName('muted')
-        subtitle.setWordWrap(True)
-        subtitle.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        outer.addWidget(subtitle)
-        outer.addSpacing(5)
 
         choices = QGridLayout()
         choices.setHorizontalSpacing(13)
@@ -72,13 +66,14 @@ class ConnectionTypeDialog(QDialog):
         previous: QPushButton | None = None
         for index, kind in enumerate(DATABASE_TYPES):
             description = self.tr(descriptions.get(kind, 'type_relational'))
-            button = QPushButton(f'{kind}\n{description}', self)
+            button = QPushButton(kind, self)
             button.setObjectName('databaseTypeCard')
             button.setAccessibleName(kind)
             button.setAccessibleDescription(description)
+            button.setToolTip(description)
             button.setIcon(icon('database', DATABASE_COLORS[kind], 28))
             button.setIconSize(QSize(28, 28))
-            button.setMinimumHeight(82)
+            button.setMinimumHeight(58)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoDefault(True)
             button.clicked.connect(lambda checked=False, value=kind: self._select_kind(value))
@@ -88,7 +83,6 @@ class ConnectionTypeDialog(QDialog):
                 self.setTabOrder(previous, button)
             previous = button
         outer.addLayout(choices, 1)
-        outer.addSpacing(5)
 
         footer = QHBoxLayout()
         footer.addStretch()

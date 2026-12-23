@@ -123,14 +123,11 @@ struct WorkbenchView: View {
     .onReceive(NotificationCenter.default.publisher(for: .commandPalette)) { _ in
       if !showingFavorites { showingPalette = true }
     }
-    .alert(store.t("关于 BaseSkiff 原生版", "About BaseSkiff Native"), isPresented: $help) {
-      Button("OK", role: .cancel) {}
+    .alert(store.t("BaseSkiff 原生预览版", "BaseSkiff Native Preview"), isPresented: $help) {
+      Button(store.t("好", "OK"), role: .cancel) {}
     } message: {
-      Text(
-        store.t(
-          "SwiftUI + AppKit 界面，复用本地 Python 数据服务。此迁移版本仍需按功能清单完成验收，现有版本继续保留。",
-          "SwiftUI + AppKit interface with a bundled Python data service. Migration parity verification is still in progress; the existing version remains available."
-        ))
+      Text(store.t("⌘K　命令面板\n⌘N　新建连接\n⌘Enter　运行查询\n⌘W　关闭标签页",
+                   "⌘K    Command palette\n⌘N    New connection\n⌘Enter    Run query\n⌘W    Close tab"))
     }
   }
   var sidebar: some View {
@@ -141,8 +138,6 @@ struct WorkbenchView: View {
           Color(red: 0.14, green: 0.31, blue: 0.25))
         Spacer()
       }.padding(.top, 18)
-      Text("YOUR DATA, IN GOOD HANDS").font(.system(size: 9, weight: .semibold)).tracking(1.3)
-        .foregroundStyle(Color.muted)
       TextField(store.t("搜索连接", "Search connections"), text: $store.sidebarSearch).textFieldStyle(
         .roundedBorder)
       HStack {
@@ -219,15 +214,7 @@ struct WorkbenchView: View {
           }
         }
       }
-
-      HStack(alignment: .top, spacing: 8) {
-        Image(systemName: "lock.shield")
-        Text(
-          store.t(
-            "密码加密保存在本机\n不访问系统钥匙串", "Credentials stay encrypted locally\nNo system keychain access")
-        ).font(.system(size: 10)).lineSpacing(3)
-      }.foregroundStyle(Color.muted).padding(.vertical, 8)
-    }.padding(.horizontal, 16)
+    }.padding(.horizontal, 16).padding(.bottom, 8)
   }
   var topbar: some View {
     HStack(spacing: 12) {
@@ -274,6 +261,8 @@ struct WorkbenchView: View {
       } label: {
         Image(systemName: "questionmark.circle")
       }.buttonStyle(.plain)
+        .help(store.t("键盘快捷键", "Keyboard shortcuts"))
+        .accessibilityLabel(store.t("键盘快捷键", "Keyboard shortcuts"))
     }.padding(.horizontal, 22).frame(height: 52).overlay(alignment: .bottom) { Divider() }
   }
   var tabbar: some View {
@@ -287,10 +276,8 @@ struct WorkbenchView: View {
       Spacer()
       Image(systemName: "sailboat").font(.system(size: 58, weight: .light)).foregroundStyle(
         Color.skiff.opacity(0.65))
-      Text(store.t("让数据工作更从容", "A calmer place for your data")).font(
-        .system(size: 23, weight: .medium))
-      Text(store.t("从左侧打开一张表、一个 Key 或 Console", "Open a table, key, or Console from the sidebar"))
-        .foregroundStyle(Color.muted)
+      Text(store.t("从侧栏打开表、键或控制台", "Open a table, key or console from the sidebar"))
+        .font(.system(size: 17, weight: .medium))
       Button(store.t("新建连接", "New connection")) {
         editingConnection = nil
         connectionSheet = true
@@ -335,8 +322,7 @@ struct WorkbenchView: View {
       } label: {
         Label(store.t("后台任务", "Tasks"), systemImage: "list.bullet.rectangle")
       }.buttonStyle(.plain).popover(isPresented: $tasks) { BackgroundTasks(store: store) }
-      Text("BaseSkiff · macOS Native Preview")
-    }.font(.system(size: 10)).foregroundStyle(Color.muted).padding(.horizontal, 18).frame(
+    }.font(.system(size: 11)).foregroundStyle(Color.muted).padding(.horizontal, 18).frame(
       height: 28
     ).background(Color.sidebar)
   }
