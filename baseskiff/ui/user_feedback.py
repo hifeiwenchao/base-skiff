@@ -7,7 +7,6 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -53,12 +52,6 @@ class FeedbackDialog(QDialog):
         layout.setContentsMargins(2, 2, 10, 6)
         layout.setSpacing(9)
         line = QHBoxLayout()
-        line.addWidget(QLabel(t('反馈类型', 'Category')))
-        self.category = QComboBox()
-        for key, title in [('other', t('其他', 'Other')), ('bug', t('问题', 'Bug')),
-                           ('suggestion', t('建议', 'Suggestion'))]:
-            self.category.addItem(title, key)
-        line.addWidget(self.category)
         line.addStretch()
         self.counter = QLabel()
         self.counter.setObjectName('muted')
@@ -183,8 +176,8 @@ class FeedbackDialog(QDialog):
         if self.submission:
             self._submit()
             return
-        task = partial(self.client.prepare, self.request_id, self.category.currentData(),
-                       self.content.toPlainText(), self.email.text(), [item for item, _ in self.images],
+        task = partial(self.client.prepare, self.request_id, self.content.toPlainText(), self.email.text(),
+                       [item for item, _ in self.images],
                        self.confirm.isChecked(), self.token)
         self._run(task, self.t('正在准备反馈…', 'Preparing feedback…'), self._prepared)
 

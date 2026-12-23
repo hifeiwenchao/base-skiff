@@ -9,7 +9,6 @@ import UniformTypeIdentifiers
     let selection: WireValue
   }
 
-  @Published var category = "other"
   @Published var content = ""
   @Published var email = ""
   @Published var confirmed = false
@@ -65,7 +64,7 @@ import UniformTypeIdentifiers
         let prepared = try await rpc.call(
           "feedback_prepare",
           params: [
-            "request_id": .string(requestID), "category": .string(category),
+            "request_id": .string(requestID),
             "content": .string(content), "email": .string(email),
             "screenshots": .array(images.map(\.selection)), "confirmed": .bool(confirmed),
           ])
@@ -130,11 +129,6 @@ struct FeedbackView: View {
   private var form: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Picker(store.t("反馈类型", "Category"), selection: $draft.category) {
-          Text(store.t("其他", "Other")).tag("other")
-          Text(store.t("问题", "Bug")).tag("bug")
-          Text(store.t("建议", "Suggestion")).tag("suggestion")
-        }.frame(width: 210)
         Spacer()
         Text("\(draft.content.unicodeScalars.count) / 2000").foregroundStyle(.secondary)
       }

@@ -65,7 +65,7 @@ def select(client, path):
 
 def test_text_only_retries_the_same_body_and_checks_receipt(client, monkeypatch):
     key, receipt = identifier(), identifier()
-    prepared = client.prepare(key, 'suggestion', '希望\n保留标签', '', [], False)
+    prepared = client.prepare(key, '希望\n保留标签', '', [], False)
     sent = []
 
     def server(host, path, body, content_type, **kwargs):
@@ -85,7 +85,7 @@ def test_text_only_retries_the_same_body_and_checks_receipt(client, monkeypatch)
     assert result == {'feedback_id': receipt}
     assert len(sent) == 3 and len(set(sent)) == 1
     assert json.loads(sent[0]) == {
-        'app_id': 'base-skiff', 'request_id': key, 'category': 'suggestion', 'content': '希望\n保留标签'}
+        'app_id': 'base-skiff', 'request_id': key, 'content': '希望\n保留标签'}
 
 
 @pytest.mark.parametrize(('content', 'email'), [
@@ -93,17 +93,17 @@ def test_text_only_retries_the_same_body_and_checks_receipt(client, monkeypatch)
     ('hello', ' a@example.com'), ('hello', 'Jane <jane@example.com>'), ('hello', 'a\n@example.com'),
 ])
 def test_invalid_feedback_stays_local(client, content, email):
-    assert 'error' in client.prepare(identifier(), 'other', content, email, [], False)
+    assert 'error' in client.prepare(identifier(), content, email, [], False)
 
 
 def test_selection_requires_confirmation_and_matches_previously_seen_pixels(client, tmp_path):
     path = image_at(tmp_path)
     chosen = select(client, path)
     request_id = identifier()
-    assert 'error' in client.prepare(request_id, 'bug', '', '', [chosen], False)
-    assert 'error' in client.prepare(request_id, 'bug', '', '', [chosen] * 4, True)
+    assert 'error' in client.prepare(request_id, '', '', [chosen], False)
+    assert 'error' in client.prepare(request_id, '', '', [chosen] * 4, True)
     Image.new('RGB', (20, 20), 'green').save(path)
-    assert 'error' in client.prepare(request_id, 'bug', '', '', [chosen], True)
+    assert 'error' in client.prepare(request_id, '', '', [chosen], True)
     assert 'error' in client.submit({'request_id': request_id, 'content': 'text', 'path': path})
 
 
@@ -150,7 +150,7 @@ def test_partial_upload_reissues_only_missing_file_and_uncertain_submit_keeps_id
 
     monkeypatch.setattr(feedback.http, 'post', server)
     monkeypatch.setattr(feedback, '_wait', lambda *args: None)
-    args = (key, 'bug', '', 'me@example.com', files, True)
+    args = (key, '', 'me@example.com', files, True)
     assert 'error' in client.prepare(*args)
     assert not submissions
     prepared = client.prepare(*args)['submission']
@@ -159,7 +159,7 @@ def test_partial_upload_reissues_only_missing_file_and_uncertain_submit_keeps_id
     assert client.submit(prepared) == {'feedback_id': receipt}
     assert len(set(submissions)) == 1 and len(grants) == 3
     assert json.loads(submissions[0]) == {
-        'app_id': 'base-skiff', 'request_id': key, 'category': 'bug',
+        'app_id': 'base-skiff', 'request_id': key,
         'email': 'me@example.com', 'upload_ids': [posts[0], posts[2]]}
 
 
@@ -181,7 +181,7 @@ def test_invalid_form_target_rejected_before_upload(client, tmp_path, monkeypatc
         return reply({'uploads': [upload]})
 
     monkeypatch.setattr(feedback.http, 'post', server)
-    assert 'error' in client.prepare(identifier(), 'other', 'hello', '', [chosen], True)
+    assert 'error' in client.prepare(identifier(), 'hello', '', [chosen], True)
 
 
 @pytest.mark.parametrize(('field', 'value'), [
@@ -202,7 +202,7 @@ def test_invalid_signed_fields_stop_the_entire_batch(client, tmp_path, monkeypat
         return reply({'uploads': [valid, invalid]})
 
     monkeypatch.setattr(feedback.http, 'post', server)
-    assert client.prepare(identifier(), 'other', '', '', files, True)['error'] == 'upload'
+    assert client.prepare(identifier(), '', '', files, True)['error'] == 'upload'
 
 
 def test_unbound_bucket_never_silently_removes_screenshots(client, tmp_path, monkeypatch):
@@ -218,9 +218,9 @@ def test_unbound_bucket_never_silently_removes_screenshots(client, tmp_path, mon
         return reply({'feedback_id': receipt})
 
     monkeypatch.setattr(feedback.http, 'post', server)
-    assert client.prepare(key, 'other', 'text', '', files, True)['error'] == 'upload'
+    assert client.prepare(key, 'text', '', files, True)['error'] == 'upload'
     assert calls == ['/api/telemetry/v1/oss_token']
-    text_only = client.prepare(key, 'other', 'text', '', [], False)['submission']
+    text_only = client.prepare(key, 'text', '', [], False)['submission']
     assert client.submit(text_only) == {'feedback_id': receipt}
 
 
@@ -242,11 +242,11 @@ def test_only_refresh_attachments_that_may_expire_during_binding(client, tmp_pat
         return 201, b'', None
 
     monkeypatch.setattr(feedback.http, 'post', server)
-    client.prepare(key, 'other', '', '', files[:1], True)
+    client.prepare(key, '', '', files[:1], True)
     now += timedelta(minutes=20)
-    client.prepare(key, 'other', '', '', files, True)
+    client.prepare(key, '', '', files, True)
     now += timedelta(minutes=14, seconds=30)
-    prepared = client.prepare(key, 'other', '', '', files, True)['submission']
+    prepared = client.prepare(key, '', '', files, True)['submission']
     assert len(issued) == 3
     assert prepared['upload_ids'] == [issued[2]['upload_id'], issued[1]['upload_id']]
 
@@ -271,9 +271,9 @@ def test_correcting_a_rejected_submission_preserves_valid_attachments(client, tm
         return reply({'feedback_id': receipt})
 
     monkeypatch.setattr(feedback.http, 'post', server)
-    initial = client.prepare(key, 'bug', '', '', files[:2], True)['submission']
+    initial = client.prepare(key, '', '', files[:2], True)['submission']
     assert client.submit(initial)['error'] == 'invalid'
-    corrected = client.prepare(key, 'bug', '', '', files[::2], True)['submission']
+    corrected = client.prepare(key, '', '', files[::2], True)['submission']
     assert client.submit(corrected) == {'feedback_id': receipt}
     assert len(issued) == 3
 
@@ -286,7 +286,7 @@ def test_feedback_http_errors_do_not_leak_responses_or_bypass_limits(client, mon
         return 429, b'sensitive response', '66'
 
     monkeypatch.setattr(feedback.http, 'post', server)
-    body = client.prepare(identifier(), 'other', '与启动和崩溃无关', '', [], False)['submission']
+    body = client.prepare(identifier(), '与启动和崩溃无关', '', [], False)['submission']
     result = client.submit(body)
     assert result['retry_after'] >= 66 and 'sensitive' not in str(result)
     assert client.submit(body)['retry_after'] > 60
@@ -342,8 +342,8 @@ def test_expired_form_is_never_uploaded_and_conflict_blocks_draft(client, tmp_pa
 
     monkeypatch.setattr(feedback.http, 'post', server)
     key = identifier()
-    assert client.prepare(key, 'other', 'text', '', [image], True)['error'] == 'upload'
-    data = client.prepare(key, 'other', 'text', '', [], False)['submission']
+    assert client.prepare(key, 'text', '', [image], True)['error'] == 'upload'
+    data = client.prepare(key, 'text', '', [], False)['submission']
     result = client.submit(data)
     assert result['error'] == 'conflict' and result['locked']
     assert calls == ['/api/telemetry/v1/oss_token', '/api/telemetry/v1/feedback/submit']
@@ -363,5 +363,5 @@ def test_cancel_during_upload_prevents_next_file_and_submission(client, tmp_path
 
     monkeypatch.setattr(feedback.http, 'post', server)
     with pytest.raises(QueryCancelled):
-        client.prepare(identifier(), 'other', '', '', files, True, token)
+        client.prepare(identifier(), '', '', files, True, token)
     assert calls == ['/api/telemetry/v1/oss_token', '/']

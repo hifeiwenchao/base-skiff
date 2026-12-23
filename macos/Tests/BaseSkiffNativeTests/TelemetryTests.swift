@@ -22,7 +22,7 @@ final class TelemetryTests: XCTestCase {
       def server(endpoint, body, **kwargs):
           assert endpoint == "feedback/submit"
           data = json.loads(body)
-          assert set(data) == {"app_id", "content", "request_id", "category"}
+          assert set(data) == {"app_id", "content", "request_id"}
           sent.append(body)
           if len(sent) == 1:
               return 200, b"missing", None

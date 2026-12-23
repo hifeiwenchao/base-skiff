@@ -24,13 +24,13 @@ def test_feedback_worker_contract_without_statistics(tmp_path, monkeypatch):
         info = worker.call('feedback_preview', {'path': image_at(tmp_path)})
         assert info['thumbnail']['$type'] == 'bytes' and info['digest']
         prepared = worker.call('feedback_prepare', {
-            'request_id': key, 'category': 'suggestion', 'content': 'UI feedback',
+            'request_id': key, 'content': 'UI feedback',
             'email': '', 'screenshots': [], 'confirmed': False,
         })
         assert not calls
         assert worker.call('feedback_submit', prepared) == {'feedback_id': receipt}
         assert calls == [('feedback/submit', {'app_id': 'base-skiff', 'request_id': key,
-                                              'category': 'suggestion', 'content': 'UI feedback'})]
+                                              'content': 'UI feedback'})]
         assert not (tmp_path / 'telemetry.sqlite').exists()
     finally:
         worker.close()

@@ -46,14 +46,14 @@ class _Failure(Exception):
         self.result = _error(code, **options)
 
 
-def _fields(request_id, category, content, email, has_images):
-    if not valid_id(request_id) or category not in ('bug', 'suggestion', 'other'):
+def _fields(request_id, content, email, has_images):
+    if not valid_id(request_id):
         raise _Failure('invalid')
     if (not isinstance(content, str) or len(content) > 2000 or not (content or has_images)
             or (content and not content.strip())
             or any((ord(c) < 32 and c not in '\r\n\t') or ord(c) == 127 for c in content)):
         raise _Failure('content')
-    data = {'request_id': request_id, 'category': category}
+    data = {'request_id': request_id}
     if content:
         data['content'] = content
     if not isinstance(email, str) or len(email) > 254 or email != email.strip():
@@ -176,11 +176,11 @@ class FeedbackClient:
             raise _Failure('upload')
         return ids
 
-    def prepare(self, request_id, category, content, email, screenshots, confirmed, cancel_token=None):
+    def prepare(self, request_id, content, email, screenshots, confirmed, cancel_token=None):
         token = cancel_token or CancellationToken()
         token.raise_if_cancelled()
         try:
-            fields = _fields(request_id, category, content, email, bool(screenshots))
+            fields = _fields(request_id, content, email, bool(screenshots))
             if not isinstance(screenshots, list) or len(screenshots) > 3:
                 return _error('image')
             if screenshots:
@@ -200,7 +200,7 @@ class FeedbackClient:
         token.raise_if_cancelled()
         try:
             ids = submission.get('upload_ids', [])
-            fields = _fields(submission['request_id'], submission['category'], submission.get('content', ''),
+            fields = _fields(submission['request_id'], submission.get('content', ''),
                              submission.get('email', ''), bool(ids))
             if ids:
                 if (not isinstance(ids, list) or len(ids) > 3 or not all(map(valid_id, ids))
